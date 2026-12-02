@@ -87,7 +87,7 @@ try { db.exec('ALTER TABLE messages ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0
 try { db.exec("ALTER TABLE quick_replies ADD COLUMN media TEXT NOT NULL DEFAULT '[]'"); } catch {}
 for (const col of ['reply_id TEXT', 'reply_text TEXT', 'reply_from_me INTEGER']) { try { db.exec(`ALTER TABLE messages ADD COLUMN ${col}`); } catch {} }
 // fila de distribuição: quem recebe lead e em que ordem
-for (const col of ['queue_on INTEGER NOT NULL DEFAULT 1', 'queue_pos INTEGER', 'deleted INTEGER NOT NULL DEFAULT 0']) {
+for (const col of ['queue_on INTEGER NOT NULL DEFAULT 1', 'queue_pos INTEGER', 'deleted INTEGER NOT NULL DEFAULT 0', 'whats TEXT', 'avisos INTEGER NOT NULL DEFAULT 1']) {
   try { db.exec(`ALTER TABLE users ADD COLUMN ${col}`); } catch {}
 }
 db.exec('UPDATE users SET queue_pos = id WHERE queue_pos IS NULL');
@@ -164,6 +164,8 @@ function seed() {
   if (getSetting('reassign_on') == null) setSetting('reassign_on', '1');
   if (getSetting('reassign_min') == null) setSetting('reassign_min', '5');
   // represar leads que chegam fora do horário (só o administrador vê até liberar)
+  if (getSetting('avisos_on') == null) setSetting('avisos_on', '1');
+  if (getSetting('avisos_msg') == null) setSetting('avisos_msg', '1');
   if (getSetting('hold_on') == null) setSetting('hold_on', '1');
   if (getSetting('hold_start') == null) setSetting('hold_start', '22:00');
   if (getSetting('hold_end') == null) setSetting('hold_end', '08:45');
@@ -184,7 +186,7 @@ function rowMsg(r) {
 }
 function publicUser(u) {
   if (!u) return null;
-  return { id: u.id, name: u.name, email: u.deleted ? '' : u.email, role: u.role, active: !!u.active, deleted: !!u.deleted };
+  return { id: u.id, name: u.name, email: u.deleted ? '' : u.email, role: u.role, active: !!u.active, deleted: !!u.deleted, whats: u.deleted ? '' : (u.whats || ''), avisos: u.avisos !== 0 };
 }
 
 module.exports = {

@@ -6,6 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { db, DATA_DIR, STAGES, OUT_STAGES, hashPassword, checkPassword, getSetting, setSetting, rowChat, rowMsg, publicUser } = require('./db');
 const core = require('./core');
+const avisos = require('./avisos');
 const evo = require('./evolution');
 const push = require('./push');
 
@@ -146,9 +147,13 @@ route('POST', '/api/login', async (req, res) => {
 route('POST', '/api/logout', async (req, res) => { setSession(req, res, '', 0); send(res, 200, { ok: true }); }, { public: true });
 
 route('GET', '/api/bootstrap', async (req, res, { user }) => {
+  // endereço público, usado no link dos avisos de WhatsApp
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+  if (host.includes('.') && !/^\d+\.\d+\.\d+\.\d+(:\d+)?$/.test(host) && getSetting('public_url') !== `https://${host}`) setSetting('public_url', `https://${host}`);
   send(res, 200, {
     me: publicUser(user),
-    users: db.prepare('SELECT * FROM users ORDER BY name').all().map(publicUser),
+    // o WhatsApp de cada corretor só aparece para os administradores
+    users: db.prepare('SELECT * FROM users ORDER BY name').all().map(publicUser).map(u => (user.role === 'admin' || u.id === user.id) ? u : { ...u, whats: '' }),
     tags: db.prepare('SELECT * FROM tags ORDER BY id').all(),
     quickReplies: db.prepare('SELECT * FROM quick_replies ORDER BY shortcut').all().map(presentQr),
     stages: STAGES,
@@ -428,15 +433,17 @@ route('GET', '/api/dashboard', async (req, res, { user, query }) => {
 route('GET', '/api/users', async (req, res, { user }) => { adminOnly(user); send(res, 200, { users: db.prepare('SELECT * FROM users ORDER BY name').all().map(publicUser) }); });
 route('POST', '/api/users', async (req, res, { user }) => {
   adminOnly(user);
-  const { name, username, email, password, role } = await readBody(req);
+  const { name, username, email, password, role, whats } = await readBody(req);
+  const phone = avisos.normPhone(whats);
+  if (phone === null) return fail(res, 400, 'WhatsApp do corretor inválido. Use DDD + número, ex: (11) 91234-5678');
   // login pode ser um nome de usuário simples (ex: ana.paula) ou um e-mail
   const login = String(username || email || '').toLowerCase().trim();
   if (!String(name || '').trim() || !login || !password || String(password).length < 6) return fail(res, 400, 'Preencha nome, usuário e senha (mínimo 6 caracteres)');
   if (!login.includes('@') && !/^[a-z0-9._-]{3,30}$/.test(login)) return fail(res, 400, 'Usuário deve ter de 3 a 30 caracteres, só letras minúsculas, números, ponto, hífen ou sublinhado, sem espaços nem acentos');
   try {
     const pos = (db.prepare('SELECT MAX(queue_pos) m FROM users').get().m || 0) + 1;
-    const r = db.prepare('INSERT INTO users(name, email, pass, role, created_at, queue_pos) VALUES(?, ?, ?, ?, ?, ?)')
-      .run(String(name).trim(), login, hashPassword(password), role === 'admin' ? 'admin' : 'corretor', Date.now(), pos);
+    const r = db.prepare('INSERT INTO users(name, email, pass, role, created_at, queue_pos, whats) VALUES(?, ?, ?, ?, ?, ?, ?)')
+      .run(String(name).trim(), login, hashPassword(password), role === 'admin' ? 'admin' : 'corretor', Date.now(), pos, phone || null);
     const u = db.prepare('SELECT * FROM users WHERE id = ?').get(r.lastInsertRowid);
     core.pushAll('users_changed', {});
     send(res, 200, { user: publicUser(u) });
@@ -466,6 +473,12 @@ route('PATCH', '/api/users/:id', async (req, res, { user, params }) => {
     if (other) return fail(res, 400, 'Esse usuário já existe. Escolha outro.');
     sets.push('email = ?'); vals.push(login);
   }
+  if (body.whats !== undefined) {
+    const phone = avisos.normPhone(body.whats);
+    if (phone === null) return fail(res, 400, 'WhatsApp inválido. Use DDD + número, ex: (11) 91234-5678');
+    sets.push('whats = ?'); vals.push(phone || null);
+  }
+  if (body.avisos !== undefined) { sets.push('avisos = ?'); vals.push(body.avisos ? 1 : 0); }
   if (user.role === 'admin') {
     if (body.role && id !== user.id) { sets.push('role = ?'); vals.push(body.role === 'admin' ? 'admin' : 'corretor'); }
     if (body.active !== undefined && id !== user.id) { sets.push('active = ?'); vals.push(body.active ? 1 : 0); }
@@ -618,6 +631,49 @@ route('POST', '/api/wa/connect', async (req, res, { user }) => {
   core.setWaState({ state: state === 'open' ? 'open' : 'connecting', qr: state === 'open' ? null : qr, pairingCode: state === 'open' ? null : pairingCode });
   send(res, 200, core.getWaState());
 });
+// ----- número de avisos -----
+async function avisosStatus(extra = {}) {
+  const st = await avisos.currentState(true);
+  const out = { state: st, on: getSetting('avisos_on') === '1', msg: getSetting('avisos_msg') === '1', ...extra };
+  if (st === 'open') out.profile = await evo.avisos.profile();
+  return out;
+}
+route('GET', '/api/avisos', async (req, res, { user }) => { adminOnly(user); send(res, 200, await avisosStatus()); });
+route('POST', '/api/avisos/connect', async (req, res, { user }) => {
+  adminOnly(user);
+  const { number } = await readBody(req);
+  let st = await avisos.currentState(true); let qr = null; let pairingCode = null;
+  if (st === 'offline') return fail(res, 502, 'O servidor do WhatsApp não respondeu. Tente de novo em instantes.');
+  if (st === 'missing') { const r = await evo.avisos.create(); qr = r?.qrcode?.base64 || null; pairingCode = r?.qrcode?.pairingCode || null; }
+  if (st !== 'open' && (number || !qr)) { const r = await evo.avisos.connect(number); qr = r?.base64 || qr; pairingCode = r?.pairingCode || pairingCode; }
+  avisos.setState(st === 'open' ? 'open' : 'connecting');
+  send(res, 200, await avisosStatus({ qr, pairingCode }));
+});
+route('POST', '/api/avisos/logout', async (req, res, { user }) => {
+  adminOnly(user);
+  try { await evo.avisos.logout(); } catch {}
+  avisos.setState('close');
+  send(res, 200, await avisosStatus());
+});
+route('PATCH', '/api/avisos', async (req, res, { user }) => {
+  adminOnly(user);
+  const b = await readBody(req);
+  if (b.on !== undefined) setSetting('avisos_on', b.on ? '1' : '0');
+  if (b.msg !== undefined) setSetting('avisos_msg', b.msg ? '1' : '0');
+  send(res, 200, await avisosStatus());
+});
+route('POST', '/api/avisos/test', async (req, res, { user }) => {
+  const { userId } = await readBody(req);
+  const target = db.prepare('SELECT * FROM users WHERE id = ?').get(Number(userId || user.id));
+  if (!target || (user.role !== 'admin' && target.id !== user.id)) return fail(res, 403, 'Sem permissão');
+  const phone = avisos.normPhone(target.whats);
+  if (!phone) return fail(res, 400, `Cadastre o WhatsApp de ${target.name} primeiro`);
+  if (await avisos.currentState(true) !== 'open') return fail(res, 400, 'O número de avisos não está conectado');
+  try { await evo.avisos.sendText(phone, `✅ *Teste do Quero Leads*\nOi, ${String(target.name).split(' ')[0]}! É por este número que você vai receber os avisos de lead novo. Salve o contato para não perder nenhum.`); }
+  catch (e) { return fail(res, 502, 'O WhatsApp não aceitou a mensagem. Confira o número cadastrado.'); }
+  send(res, 200, { ok: true });
+});
+
 let profileCache = { at: 0, data: null };
 // foto e nome do número conectado, visível para toda a equipe
 route('GET', '/api/wa/profile', async (req, res, { query }) => {

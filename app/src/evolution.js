@@ -165,7 +165,35 @@ async function markRead(remoteJid, ids) {
   } catch {}
 }
 
+// ===== número de avisos (segunda conexão, só manda mensagem para a equipe) =====
+const AVISOS = process.env.AVISOS_INSTANCE || 'avisos';
+const avisos = {
+  async state() {
+    try { const r = await call('GET', `/instance/connectionState/${enc(AVISOS)}`, null, 10000); return (r && (r.instance?.state || r.state)) || 'close'; }
+    catch (e) { if (e.status === 404) return 'missing'; return 'offline'; }
+  },
+  async create() {
+    // sem webhook: esse número não recebe conversas na plataforma
+    return call('POST', '/instance/create', {
+      instanceName: AVISOS, integration: 'WHATSAPP-BAILEYS', qrcode: true, groupsIgnore: true,
+      alwaysOnline: false, readMessages: false, readStatus: false, syncFullHistory: false,
+    });
+  },
+  async connect(number) { const q = number ? `?number=${enc(String(number).replace(/\D/g, ''))}` : ''; return call('GET', `/instance/connect/${enc(AVISOS)}${q}`); },
+  async logout() { return call('DELETE', `/instance/logout/${enc(AVISOS)}`); },
+  async sendText(number, text) { return call('POST', `/message/sendText/${enc(AVISOS)}`, { number, text }); },
+  async profile() {
+    try {
+      const r = await call('GET', `/instance/fetchInstances?instanceName=${enc(AVISOS)}`, null, 10000);
+      const i = (Array.isArray(r) ? r[0] : r); const inst = i?.instance || i;
+      const jid = inst?.ownerJid || inst?.owner || '';
+      return { name: inst?.profileName || null, number: jid ? String(jid).split('@')[0].split(':')[0] : null, picture: inst?.profilePicUrl || null };
+    } catch { return {}; }
+  },
+};
+
 module.exports = {
+  avisos,
   INSTANCE, WEBHOOK_URL, EvoError,
   connectionState, createInstance, setWebhook, connect, logout,
   sendText, sendMedia, sendVoice, editMessage, deleteForEveryone, getMediaBase64, profilePicture, markRead, ownProfile,

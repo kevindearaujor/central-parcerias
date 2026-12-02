@@ -6,6 +6,8 @@ const { DATA_DIR } = require('./db');
 const { db, rowChat, rowMsg, getSetting, setSetting, STAGE_IDS, FUNNEL_IDS, newRef } = require('./db');
 const evo = require('./evolution');
 const push = require('./push');
+const avisos = require('./avisos');
+function onlineIds() { const s = new Set(); for (const u of clients.values()) s.add(u.id); return s; }
 
 // ================= avisos no celular =================
 function displayName(c) { return c.name || c.push_name || 'Lead'; }
@@ -26,6 +28,7 @@ function notifyChat(c, kind, text) {
       data.title = kind === 'new' ? `Lead represado · ${c.ad_title || name}` : name;
       data.body = kind === 'new' ? `${name}: ${preview} (libera às ${getSetting('hold_end', '08:45')})` : preview;
       push.notifyUsers(adminIds(), data);
+      if (kind === 'new') avisos.notify({ kind: 'held', chat: c, to: adminIds(), name, preview });
       return;
     }
     if (kind === 'new') {
@@ -46,6 +49,7 @@ function notifyChat(c, kind, text) {
       to = c.assigned_to ? [c.assigned_to] : queueAudience();
     }
     push.notifyUsers(to, data);
+    avisos.notify({ kind, chat: c, to, name, preview, online: onlineIds() });
   } catch (e) { console.warn('[aviso]', e.message); }
 }
 

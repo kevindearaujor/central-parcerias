@@ -1607,8 +1607,9 @@
     const admin = isAdmin();
     $('#view').innerHTML = `<div class="page"><div class="page-head"><div><h1>Configurações</h1></div></div><div class="settings">
       ${admin ? `<section class="panel"><h2>Conexão do WhatsApp</h2><p>O número conectado aqui é espelhado para toda a equipe. O celular continua funcionando normalmente.</p><div id="wa-box"></div></section>
+      ${admin ? `<section class="panel"><h2>Número de avisos</h2><p>Um segundo WhatsApp, só para avisar a equipe. Ele manda mensagem para o corretor quando chega lead novo para ele. Não recebe conversas de clientes.</p><div id="av-box"><div class="sys" style="display:inline-block">Carregando…</div></div></section>` : ''}
       <section class="panel"><h2>Equipe</h2><p>Corretores veem a Fila e as conversas deles. Administradores veem tudo.</p><div class="row-list" id="users-list"></div>
-        <form class="inline-form" id="user-form"><input class="input" id="u-name" placeholder="Nome" required><input class="input" id="u-email" type="text" placeholder="Usuário (ex: ana.paula)" autocapitalize="none" autocorrect="off" spellcheck="false" required><input class="input" id="u-pass" type="text" placeholder="Senha inicial" required minlength="6"><select class="input" id="u-role" style="flex:0 0 130px"><option value="corretor">Corretor</option><option value="admin">Administrador</option></select><button class="btn primary" type="submit">${I.plus}Adicionar</button></form></section>
+        <form class="inline-form" id="user-form"><input class="input" id="u-name" placeholder="Nome" required><input class="input" id="u-email" type="text" placeholder="Usuário (ex: ana.paula)" autocapitalize="none" autocorrect="off" spellcheck="false" required><input class="input" id="u-pass" type="text" placeholder="Senha inicial" required minlength="6"><input class="input" id="u-whats" inputmode="tel" placeholder="WhatsApp (avisos)"><select class="input" id="u-role" style="flex:0 0 130px"><option value="corretor">Corretor</option><option value="admin">Administrador</option></select><button class="btn primary" type="submit">${I.plus}Adicionar</button></form></section>
       <section class="panel"><h2>Etiquetas</h2><div class="row-list" id="tags-list"></div>
         <form class="inline-form" id="tag-form"><input class="input" id="t-name" placeholder="Nova etiqueta" required><input type="color" class="input" id="t-color" value="#2F6FFF" aria-label="Cor"><button class="btn primary" type="submit">${I.plus}Adicionar</button></form></section>
       <section class="panel"><h2>Respostas rápidas</h2><p>Na conversa, digite / e o atalho para inserir o texto. Pode anexar até 5 mídias (book, tabela, fotos) em cada resposta.</p><div class="row-list" id="qr-list"></div>
@@ -1625,7 +1626,7 @@
           <div><button class="btn danger" id="logout-btn">${I.logout}Sair</button></div>
         </div></section>
     </div></div>`;
-    if (admin) { renderWaBox(); refreshWa(); bindAdminConfig(); }
+    if (admin) { renderWaBox(); refreshWa(); bindAdminConfig(); refreshAvisos(); }
     loadProfile();
     $('#snd').onchange = e => store.set('sound', e.target.checked);
     $('#snd-test').onclick = () => beep(true);
@@ -1644,6 +1645,51 @@
         <div class="wp-photo">${p.picture ? `<img src="${esc(p.picture)}" alt="Foto do perfil" onerror="this.remove()">` : ''}<span>${esc(initials(p.name || 'WhatsApp'))}</span></div>
         <div class="wp-name">${esc(p.name || 'Sem nome no perfil')}</div>
       </div>`;
+  }
+  // ---------- número de avisos ----------
+  let avTimer = null;
+  async function refreshAvisos(data) {
+    clearTimeout(avTimer);
+    try { S.avisos = { ...(S.avisos || {}), ...(data || await A.get('/api/avisos')) }; } catch (e) { const el = $('#av-box'); if (el) el.innerHTML = `<p class="form-error">${esc(e.message)}</p>`; return; }
+    renderAvisos();
+    // aguardando a leitura do QR: confere sozinho a cada 4 segundos
+    if (S.view === 'config' && $('#av-box') && S.avisos.state === 'connecting') avTimer = setTimeout(async () => { try { const d = await A.get('/api/avisos'); if (d.state === 'open') { S.avisos.qr = null; toast('Número de avisos conectado'); } refreshAvisos(d); } catch {} }, 4000);
+  }
+  function renderAvisos() {
+    const el = $('#av-box'); if (!el) return;
+    const a = S.avisos || {}; const st = a.state;
+    const label = { open: 'Conectado', connecting: 'Aguardando leitura do QR Code', close: 'Desconectado', missing: 'Ainda não conectado', offline: 'Servidor do WhatsApp fora do ar' }[st] || 'Verificando…';
+    const withPhone = S.users.filter(u => u.active && !u.deleted && u.whats).length;
+    const total = S.users.filter(u => u.active && !u.deleted).length;
+    el.innerHTML = `<div class="wa-box">
+      <div class="qr-frame">${st === 'open' ? (a.profile?.picture ? `<img src="${esc(a.profile.picture)}" alt="" style="border-radius:50%;width:120px;height:120px;object-fit:cover">` : `<div class="ph" style="color:var(--ok)">${I.check.replace('<svg', '<svg style="width:56px;height:56px"')}<br>Conectado</div>`) : (a.qr ? `<img src="${esc(a.qr)}" alt="QR Code do número de avisos">` : '<div class="ph">Clique em Gerar QR Code</div>')}</div>
+      <div style="display:grid;gap:12px;align-content:start">
+        <div><span class="status-pill ${esc(st || 'unknown')}"><span class="d"></span>${esc(label)}</span>${st === 'open' && a.profile?.name ? ` <strong style="margin-left:6px">${esc(a.profile.name)}</strong>` : ''}</div>
+        ${st === 'open' ? `
+          <label class="switch"><input type="checkbox" id="av-on" ${a.on ? 'checked' : ''}><span><strong>Avisar lead novo</strong><small>Só quando entra lead novo: o corretor recebe quando o lead cai para ele, e os administradores a cada lead novo ou represado. Mensagens seguintes do cliente não geram aviso.</small></span></label>
+          <p style="margin:0;color:var(--muted);font-size:13px">${withPhone} de ${total} pessoas da equipe com WhatsApp cadastrado. Cadastre em Equipe › Editar.</p>
+          <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn" id="av-test">Enviar teste para mim</button><button class="btn danger" id="av-logout">Desconectar</button></div>` : `
+          <ol class="steps"><li>No celular, abra o WhatsApp do número de avisos.</li><li>Toque em Configurações e depois em Dispositivos conectados.</li><li>Toque em Conectar dispositivo e aponte para o QR Code.</li></ol>
+          ${a.pairingCode ? `<div><span class="label">Ou digite este código no celular</span><div class="pairing">${esc(a.pairingCode)}</div></div>` : ''}
+          <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn primary" id="av-connect">${a.qr ? 'Gerar novo QR Code' : 'Gerar QR Code'}</button><button class="btn" id="av-code">${I.phone}Conectar com código</button></div>`}
+      </div></div>`;
+    const c = $('#av-connect'); if (c) c.onclick = async () => { c.disabled = true; try { refreshAvisos(await A.post('/api/avisos/connect')); } catch (e) { toast(e.message, true); c.disabled = false; } };
+    const pc = $('#av-code'); if (pc) pc.onclick = () => modal(`<h3>Conectar com código</h3><p style="margin:0;color:var(--muted)">Informe o número de avisos.</p>
+      <div class="field"><label for="avc-num">Número com DDD</label><input class="input num" id="avc-num" inputmode="tel" placeholder="(11) 91234-5678"></div>
+      <div class="modal-actions"><button class="btn" data-close>Cancelar</button><button class="btn primary" id="avc-ok">Gerar código</button></div>`,
+      (bg, close) => bg.querySelector('#avc-ok').onclick = async () => {
+        let n = bg.querySelector('#avc-num').value.replace(/\D/g, ''); if (n.length <= 11) n = '55' + n;
+        try { const d = await A.post('/api/avisos/connect', { number: n }); close(); refreshAvisos(d); } catch (e) { toast(e.message, true); }
+      });
+    const on = $('#av-on'); if (on) on.onchange = async e => { try { refreshAvisos(await A.patch('/api/avisos', { on: e.target.checked })); } catch (err) { toast(err.message, true); } };
+    const mg = $('#av-msg'); if (mg) mg.onchange = async e => { try { refreshAvisos(await A.patch('/api/avisos', { msg: e.target.checked })); } catch (err) { toast(err.message, true); } };
+    const t = $('#av-test'); if (t) t.onclick = () => sendAvisoTest(S.me.id);
+    const lo = $('#av-logout'); if (lo) lo.onclick = () => modal(`<h3>Desconectar o número de avisos?</h3><p style="margin:0;color:var(--muted)">Os corretores param de receber avisos no WhatsApp. As notificações no celular continuam.</p>
+      <div class="modal-actions"><button class="btn" data-close>Cancelar</button><button class="btn primary" id="avl-ok" style="background:var(--danger);border-color:var(--danger);color:#fff">Desconectar</button></div>`,
+      (bg, close) => bg.querySelector('#avl-ok').onclick = async () => { try { const d = await A.post('/api/avisos/logout'); close(); refreshAvisos({ ...d, qr: null, pairingCode: null }); } catch (e) { toast(e.message, true); } });
+  }
+  async function sendAvisoTest(userId) {
+    try { await A.post('/api/avisos/test', { userId }); toast('Mensagem de teste enviada'); } catch (e) { toast(e.message, true); }
   }
   async function refreshWa() { try { S.waFull = await A.get('/api/wa/status'); S.wa.state = S.waFull.state; renderWaBox(); renderWaWarn(); } catch (e) { toast(e.message, true); } }
   function renderWaBox() {
@@ -1736,19 +1782,25 @@
       <div class="field"><label for="eu-name">Nome</label><input class="input" id="eu-name" value="${esc(u.name)}"></div>
       <div class="field"><label for="eu-user">${u.email.includes('@') ? 'Login (usuário ou e-mail)' : 'Usuário'}</label><input class="input" id="eu-user" value="${esc(u.email)}" autocapitalize="none" autocorrect="off" spellcheck="false"></div>
       ${self ? '' : `<div class="field"><label for="eu-role">Tipo de acesso</label><select class="input" id="eu-role"><option value="corretor" ${u.role === 'corretor' ? 'selected' : ''}>Corretor</option><option value="admin" ${u.role === 'admin' ? 'selected' : ''}>Administrador</option></select></div>`}
+      <div class="field"><label for="eu-whats">WhatsApp para avisos</label><input class="input num" id="eu-whats" inputmode="tel" placeholder="(11) 91234-5678" value="${esc(fmtPhone(u.whats))}"></div>
+      <label class="switch"><input type="checkbox" id="eu-av" ${u.avisos !== false ? 'checked' : ''}><span>Receber avisos de lead no WhatsApp</span></label>
+      ${u.whats ? `<div><button class="btn sm" type="button" id="eu-test">Enviar mensagem de teste</button></div>` : ''}
       <div class="field"><label for="eu-pass">Nova senha (deixe em branco para manter)</label><input class="input" id="eu-pass" type="text" autocomplete="off" placeholder="Mínimo 6 caracteres"></div>
       <div class="form-error" id="eu-err"></div>
       <div class="modal-actions"><button class="btn" data-close>Cancelar</button><button class="btn primary" id="eu-ok">Salvar</button></div>`,
-    (bg, close) => bg.querySelector('#eu-ok').onclick = async () => {
+    (bg, close) => { const tb = bg.querySelector('#eu-test'); if (tb) tb.onclick = () => sendAvisoTest(u.id);
+      bg.querySelector('#eu-ok').onclick = async () => {
       const body = { name: bg.querySelector('#eu-name').value.trim() };
       const login = bg.querySelector('#eu-user').value.trim().toLowerCase();
       if (login !== u.email) body.username = login;
       const role = bg.querySelector('#eu-role'); if (role && role.value !== u.role) body.role = role.value;
       const pw = bg.querySelector('#eu-pass').value; if (pw) body.password = pw;
+      const wv = bg.querySelector('#eu-whats').value.replace(/\D/g, ''); if (wv !== String(u.whats || '').replace(/^55/, '') && wv !== String(u.whats || '')) body.whats = wv;
+      const av = bg.querySelector('#eu-av').checked; if (av !== (u.avisos !== false)) body.avisos = av;
       if (!body.name) { bg.querySelector('#eu-err').textContent = 'O nome não pode ficar vazio'; return; }
       try { await A.patch(`/api/users/${u.id}`, body); close(); await reloadBootstrap(); renderConfig(); toast('Dados salvos'); }
       catch (err) { bg.querySelector('#eu-err').textContent = err.message; }
-    });
+    }; });
   }
   function deleteUserModal(u) {
     if (!u) return;
@@ -1773,7 +1825,7 @@
   function bindAdminConfig() {
     const ul = $('#users-list');
     ul.innerHTML = S.users.filter(u => !u.deleted).map(u => `<div class="row-item"><div class="avatar sm" style="background:${colorFor('u' + u.id)}">${esc(initials(u.name))}</div>
-      <div class="grow"><strong>${esc(u.name)}</strong><small>${esc(u.email)}</small></div>
+      <div class="grow"><strong>${esc(u.name)}</strong><small>${esc(u.email)}${u.whats ? ` · ${I.phone}${esc(fmtPhone(u.whats))}${u.avisos ? '' : ' (avisos desligados)'}` : ' · sem WhatsApp de avisos'}</small></div>
       <span class="pill ${u.role === 'admin' ? 'admin' : ''} ${u.active ? '' : 'off'}">${u.active ? (u.role === 'admin' ? 'Admin' : 'Corretor') : 'Inativo'}</span>
       <button class="btn sm ghost" data-edit="${u.id}">${I.edit}Editar</button>
       ${u.id !== S.me.id ? `<button class="btn sm ghost" data-toggle="${u.id}">${u.active ? 'Desativar' : 'Reativar'}</button><button class="icon-btn" data-del="${u.id}" aria-label="Excluir ${esc(u.name)}" title="Excluir">${I.trash}</button>` : ''}</div>`).join('');
@@ -1787,7 +1839,7 @@
     };
     $('#user-form').onsubmit = async e => {
       e.preventDefault();
-      try { await A.post('/api/users', { name: $('#u-name').value, username: $('#u-email').value, password: $('#u-pass').value, role: $('#u-role').value }); await reloadBootstrap(); renderConfig(); toast('Usuário criado. Envie o usuário e a senha para ele.'); }
+      try { await A.post('/api/users', { name: $('#u-name').value, username: $('#u-email').value, password: $('#u-pass').value, role: $('#u-role').value, whats: $('#u-whats').value }); await reloadBootstrap(); renderConfig(); toast('Usuário criado. Envie o usuário e a senha para ele.'); }
       catch (err) { toast(err.message, true); }
     };
     $('#tags-list').innerHTML = S.tags.map(t => `<div class="row-item"><span class="chip"><span class="sw" style="background:${esc(t.color)}"></span>${esc(t.name)}</span><span class="grow"></span><button class="icon-btn" data-deltag="${t.id}" aria-label="Excluir etiqueta">${I.trash}</button></div>`).join('');
@@ -1825,9 +1877,9 @@
   function demoApi() {
     const now = Date.now(); const min = 60e3; const hr = 60 * min; const day = 24 * hr;
     const users = [
-      { id: 1, name: 'Kevin Araujo', email: 'kevin@exemplo.com', role: 'admin', active: true },
-      { id: 2, name: 'Ana Paula Ribeiro', email: 'ana.paula', role: 'corretor', active: true },
-      { id: 3, name: 'Rafael Souza', email: 'rafael', role: 'corretor', active: true },
+      { id: 1, name: 'Kevin Araujo', email: 'kevin@exemplo.com', role: 'admin', active: true, whats: '5511987654321', avisos: true },
+      { id: 2, name: 'Ana Paula Ribeiro', email: 'ana.paula', role: 'corretor', active: true, whats: '5511912345678', avisos: true },
+      { id: 3, name: 'Rafael Souza', email: 'rafael', role: 'corretor', active: true, whats: '5511998877665', avisos: true },
       { id: 4, name: 'Juliana Lima', email: 'juliana', role: 'corretor', active: true },
     ];
     const tags = [{ id: 1, name: 'Análise assessoria', color: '#3e6fd0' }, { id: 2, name: 'Fazer follow up', color: '#f5a524' }, { id: 3, name: 'IR 2027', color: '#2A9BC4' }, { id: 4, name: 'Restrição', color: '#e5484d' }, { id: 5, name: 'Perfil de comprador', color: '#8e4ec6' }];
@@ -1894,6 +1946,7 @@
       const pos = order.indexOf(me.id) + 1;
       return pos ? { state: 'on', pos, total: order.length } : { state: 'paused' };
     };
+    const avisosDemo = { state: 'open', on: true, msg: true, profile: { name: 'Quero Leads Avisos' } };
     const holdCount = () => [...chats.values()].filter(c => c.held).length;
     const holdActiveDemo = () => { const d = new Date(); const n = d.getHours() * 60 + d.getMinutes(); const tm = x => { const [h, m] = x.split(':').map(Number); return h * 60 + m; }; const a = tm(queue.hold.start), b = tm(queue.hold.end); return queue.hold.on && (a < b ? n >= a && n < b : n >= a || n < b); };
     const releaseDemo = () => { for (const c of chats.values()) if (c.held) { c.held = false; addMsg(c.id, { chat_id: c.id, from_me: true, kind: 'system', body: 'Lead liberado para a equipe (chegou fora do horário)', ts: Date.now() }); emitChat(c); } };
@@ -2048,8 +2101,15 @@
         usr.deleted = true; usr.active = false; queue.order = queue.order.filter(x => x !== uid);
         return { moved };
       }
-      if (path.startsWith('/api/users')) { if (method === 'POST') { const nu = { id: users.length + 1, name: body.name, email: body.username || body.email, role: body.role, active: true }; users.push(nu); if (nu.role === 'corretor') queue.order.push(nu.id); return { user: nu }; } const uid = Number(path.split('/').pop()); const usr = users.find(x => x.id === uid); if (usr && body.active !== undefined) usr.active = body.active; if (usr && body.name) usr.name = body.name; if (usr && body.username) { if (users.some(x => x.id !== uid && x.email === body.username)) return err('Esse usuário já existe. Escolha outro.'); usr.email = body.username; } if (usr && body.role) usr.role = body.role; return { ok: true }; }
+      if (path.startsWith('/api/users')) { if (method === 'POST') { const nu = { id: users.length + 1, name: body.name, email: body.username || body.email, role: body.role, active: true, avisos: true, whats: (body.whats || '').replace(/\D/g, '') ? '55' + body.whats.replace(/\D/g, '').replace(/^55/, '') : '' }; users.push(nu); if (nu.role === 'corretor') queue.order.push(nu.id); return { user: nu }; } const uid = Number(path.split('/').pop()); const usr = users.find(x => x.id === uid); if (usr && body.active !== undefined) usr.active = body.active; if (usr && body.name) usr.name = body.name; if (usr && body.username) { if (users.some(x => x.id !== uid && x.email === body.username)) return err('Esse usuário já existe. Escolha outro.'); usr.email = body.username; } if (usr && body.role) usr.role = body.role; if (usr && body.whats !== undefined) usr.whats = body.whats ? '55' + String(body.whats).replace(/\D/g, '').replace(/^55/, '') : ''; if (usr && body.avisos !== undefined) usr.avisos = !!body.avisos; return { ok: true }; }
       if (path.startsWith('/api/tags')) { if (method === 'POST') tags.push({ id: tags.length + 10, name: body.name, color: body.color }); if (method === 'DELETE') { const i = tags.findIndex(t => t.id === Number(path.split('/').pop())); if (i >= 0) tags.splice(i, 1); } return { ok: true }; }
+      if (path.startsWith('/api/avisos')) {
+        if (path === '/api/avisos/test') return { ok: true };
+        if (path === '/api/avisos/logout') { avisosDemo.state = 'close'; return clone(avisosDemo); }
+        if (path === '/api/avisos/connect') { avisosDemo.state = 'open'; return clone(avisosDemo); }
+        if (method === 'PATCH') { if (body.on !== undefined) avisosDemo.on = !!body.on; if (body.msg !== undefined) avisosDemo.msg = !!body.msg; }
+        return clone(avisosDemo);
+      }
       if (path.startsWith('/api/quick-replies')) {
         const qm = path.match(/^\/api\/quick-replies\/(\d+)\/media(?:\/(\d+))?$/);
         if (qm) { const r = qrs.find(t => t.id === Number(qm[1])); if (!r) return err('Não encontrada'); r.media = r.media || [];
