@@ -73,4 +73,19 @@ function notify({ kind, chat, to, name, preview, online }) {
   } catch (e) { console.warn('[avisos]', e.message); }
 }
 
-module.exports = { notify, currentState, setState, normPhone, enqueue };
+// aviso de transferência para os administradores (de quem para quem e por quê)
+function notifyTransfer({ chat, to, name, fromName, toName, how }) {
+  try {
+    if (getSetting('avisos_on') !== '1' || state.value === 'missing') return;
+    const ids = [...new Set(to)].filter(Boolean);
+    if (!ids.length) return;
+    const users = db.prepare(`SELECT id, whats, avisos FROM users WHERE active = 1 AND deleted = 0 AND id IN (${ids.map(() => '?').join(',')})`).all(...ids);
+    const ad = chat.ad_title ? ` · ${chat.ad_title}` : '';
+    const url = link(chat);
+    let text = `🔁 *Lead transferido*\n${name}${ad}\n\n${fromName} → ${toName}${how ? `\n${how}` : ''}`;
+    if (url) text += `\n👉 ${url}`;
+    for (const u of users) { const phone = normPhone(u.whats); if (phone && u.avisos) enqueue(phone, text); }
+  } catch (e) { console.warn('[avisos]', e.message); }
+}
+
+module.exports = { notifyTransfer, notify, currentState, setState, normPhone, enqueue };

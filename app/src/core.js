@@ -53,6 +53,21 @@ function notifyChat(c, kind, text) {
   } catch (e) { console.warn('[aviso]', e.message); }
 }
 
+// Avisa os administradores quando um lead troca de corretor (ou volta para a fila)
+function notifyTransfer(c, fromId, byId, how) {
+  try {
+    if (!c || !fromId) return;
+    const fromName = q.userById.get(fromId)?.name || 'Corretor removido';
+    const toName = c.assigned_to ? (q.userById.get(c.assigned_to)?.name || 'outro corretor') : 'Fila (sem corretor)';
+    const name = displayName(c);
+    // quem fez a transferência e quem recebeu o lead já sabem: não recebem este aviso
+    const to = adminIds().filter(id => id !== byId && id !== c.assigned_to);
+    if (!to.length) return;
+    push.notifyUsers(to, { tag: c.ref + ':t', url: `/?c=${encodeURIComponent(c.ref)}`, title: `Lead transferido · ${name}`, body: `${fromName} → ${toName}${how ? ` (${how})` : ''}` });
+    avisos.notifyTransfer({ chat: c, to, name, fromName, toName, how });
+  } catch (e) { console.warn('[aviso transferência]', e.message); }
+}
+
 const SHOW_GROUPS = process.env.SHOW_GROUPS === '1';
 
 // ================= tempo real (SSE) =================
@@ -207,6 +222,7 @@ function reassignOverdue() {
     pushChat(fresh, c.assigned_to);
     pushMessage(fresh, sys);
     notifyChat(fresh, next ? 'assigned' : 'queue');
+    notifyTransfer(fresh, c.assigned_to, null, `sem resposta em ${mins} min`);
   }
 }
 
@@ -843,6 +859,8 @@ function updateChat(user, chat, patch) {
   pushChat(fresh, prevAssigned !== fresh.assigned_to ? prevAssigned : undefined);
   sysMsgs.forEach(s => pushMessage(fresh, s));
   if (fresh.assigned_to && fresh.assigned_to !== prevAssigned && fresh.assigned_to !== user.id) notifyChat(fresh, 'assigned');
+  // saiu de um corretor para outro (ou voltou para a fila): avisa os administradores
+  if (prevAssigned && fresh.assigned_to !== prevAssigned) notifyTransfer(fresh, prevAssigned, user.id, fresh.assigned_to === user.id ? `${user.name} assumiu` : `por ${user.name}`);
   return fresh;
 }
 

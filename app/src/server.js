@@ -402,11 +402,20 @@ route('POST', '/api/push/test', async (req, res, { user }) => {
 
 // ---- painel ----
 route('GET', '/api/dashboard', async (req, res, { user, query }) => {
-  // days=0 é "Hoje": desde a meia-noite (fuso do servidor: America/Sao_Paulo)
-  const raw = query.get('days');
-  const days = raw === '0' ? 0 : Math.min(Math.max(Number(raw) || 30, 1), 365);
+  // período (fuso do servidor: America/Sao_Paulo)
+  // hoje · 7d · 30d · semana (desde segunda-feira) · mes (desde o dia 1) · total
+  const PERIODS = ['hoje', '7d', '30d', 'semana', 'mes', 'total'];
+  let period = query.get('period');
+  if (!PERIODS.includes(period)) period = query.get('days') === '0' ? 'hoje' : query.get('days') === '7' ? '7d' : '30d';
   const midnight = new Date(); midnight.setHours(0, 0, 0, 0);
-  const since = days === 0 ? midnight.getTime() : Date.now() - days * 864e5;
+  let since;
+  if (period === 'hoje') since = midnight.getTime();
+  else if (period === '7d') since = Date.now() - 7 * 864e5;
+  else if (period === '30d') since = Date.now() - 30 * 864e5;
+  else if (period === 'semana') { const d = new Date(midnight); d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); since = d.getTime(); }
+  else if (period === 'mes') { const d = new Date(midnight); d.setDate(1); since = d.getTime(); }
+  else since = 0;
+  const days = period === 'hoje' ? 0 : 1;
   const scope = user.role === 'admin' ? '' : ' AND assigned_to = ' + Number(user.id);
   const leads = db.prepare(`SELECT COUNT(*) n FROM chats WHERE created_at >= ?${scope}`).get(since).n;
   const fromAds = db.prepare(`SELECT COUNT(*) n FROM chats WHERE created_at >= ? AND origin = 'anuncio'${scope}`).get(since).n;
@@ -426,7 +435,7 @@ route('GET', '/api/dashboard', async (req, res, { user, query }) => {
         FROM users u WHERE u.active = 1 ORDER BY leads DESC`).all(since, since)
     : [];
   const perDay = db.prepare(`SELECT created_at FROM chats WHERE created_at >= ?${scope}`).all(since).map(r => r.created_at);
-  send(res, 200, { days, leads, fromAds, sales, visits, lost, waiting, avgResponseMs: resp.a, byStage, byAd, byBroker, perDay });
+  send(res, 200, { period, since, days, leads, fromAds, sales, visits, lost, waiting, avgResponseMs: resp.a, byStage, byAd, byBroker, perDay });
 });
 
 // ---- usuários (admin) ----

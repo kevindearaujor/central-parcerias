@@ -119,7 +119,7 @@
     me: null, users: [], tags: [], quickReplies: [], stages: [], settings: {}, wa: { state: 'unknown' },
     chats: new Map(), current: null, messages: [], hasMore: false,
     view: 'inbox', filter: 'all', q: '', tagFilter: '', stageFilter: '', brokerFilter: '',
-    outStages: [], archiveTab: 'perdido', showDetail: false, dashDays: 30, waFull: null,
+    outStages: [], archiveTab: 'perdido', showDetail: false, dashPeriod: '30d', waFull: null,
   };
   const userById = (id) => S.users.find(u => u.id === id);
   const tagById = (id) => S.tags.find(t => t.id === id);
@@ -1547,13 +1547,25 @@
   }
 
   // ================= painel =================
+  const DASH_PERIODS = [['hoje', 'Hoje'], ['7d', '7 dias'], ['30d', '30 dias'], ['semana', 'Esta semana'], ['mes', 'Este mês'], ['total', 'Total']];
+  function periodSince(p) {
+    const m = new Date(); m.setHours(0, 0, 0, 0);
+    if (p === 'hoje') return m.getTime();
+    if (p === '7d') return Date.now() - 7 * 864e5;
+    if (p === '30d') return Date.now() - 30 * 864e5;
+    if (p === 'semana') { m.setDate(m.getDate() - ((m.getDay() + 6) % 7)); return m.getTime(); }
+    if (p === 'mes') { m.setDate(1); return m.getTime(); }
+    return 0;
+  }
   async function renderDashboard() {
+    if (!S._dashLoaded) { S._dashLoaded = true; S.dashPeriod = store.get('dashPeriod', S.dashPeriod); }
+    if (!DASH_PERIODS.some(([v]) => v === S.dashPeriod)) S.dashPeriod = '30d';
     $('#view').innerHTML = `<div class="page">
       <div class="page-head"><div><h1>Painel</h1><p>${isAdmin() ? 'Desempenho da equipe e dos anúncios' : 'Seus atendimentos'}</p></div>
-        <select class="input" id="dash-days" style="width:auto;height:34px">${[0, 7, 30, 90].map(d => `<option value="${d}" ${S.dashDays === d ? 'selected' : ''}>${d === 0 ? 'Hoje' : `Últimos ${d} dias`}</option>`).join('')}</select></div>
+        <select class="input" id="dash-days" style="width:auto;height:34px">${DASH_PERIODS.map(([v, l]) => `<option value="${v}" ${S.dashPeriod === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
       <div id="dash"><div class="sys" style="display:inline-block">Carregando…</div></div></div>`;
-    $('#dash-days').onchange = e => { S.dashDays = Number(e.target.value); renderDashboard(); };
-    let d; try { d = await A.get(`/api/dashboard?days=${S.dashDays}`); } catch (e) { $('#dash').innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+    $('#dash-days').onchange = e => { S.dashPeriod = e.target.value; store.set('dashPeriod', S.dashPeriod); renderDashboard(); };
+    let d; try { d = await A.get(`/api/dashboard?period=${S.dashPeriod}`); } catch (e) { $('#dash').innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
     const pct = (a, b) => (b ? Math.round((a / b) * 100) + '%' : '—');
     const stageMap = Object.fromEntries(d.byStage.map(r => [r.stage, r.n]));
     const maxStage = Math.max(1, ...S.stages.map(s => stageMap[s.id] || 0));
@@ -1568,7 +1580,7 @@
         <div class="kpi"><span class="label">Perdidos e arquivados</span><span class="value">${d.lost ?? 0}</span><span class="hint">Encerrados no período</span></div>
       </div>
       <div class="grid-2">
-        <div class="panel"><h2>${d.days === 0 ? 'Leads por hora' : 'Leads por dia'}</h2>${sparkSvg(d.perDay, d.days)}</div>
+        <div class="panel"><h2>${d.period === 'hoje' ? 'Leads por hora' : 'Leads por dia'}</h2>${sparkSvg(d.perDay, d.period, d.since)}</div>
         <div class="panel"><h2>Funil agora</h2><div class="bars">${S.stages.map(s => barRow(s.name, stageMap[s.id] || 0, maxStage, STAGE_COLORS[s.id])).join('')}</div></div>
         <div class="panel"><h2>Leads por anúncio</h2><div class="bars">${d.byAd.length ? d.byAd.map(r => barRow(r.title, r.n, maxAd)).join('') : '<span class="phone">Sem leads no período.</span>'}</div></div>
         ${isAdmin() ? `<div class="panel wide"><h2>Corretores</h2><div class="table-wrap"><table class="t"><thead><tr><th>Corretor</th><th class="n">Leads</th><th class="n">Agend.+</th><th class="n">Compras</th><th class="n">1ª resp.</th></tr></thead><tbody>
@@ -1577,26 +1589,38 @@
       </div>`;
   }
   const barRow = (label, v, max, color) => `<div class="bar-row"><span class="lbl" title="${esc(label)}">${esc(label)}</span><div class="bar-track"><div class="bar-fill" style="width:${(v / max) * 100}%;${color ? `background:${color}` : ''}"></div></div><span class="v">${v}</span></div>`;
-  function sparkSvg(times, days) {
-    const today = days === 0;
-    const n = today ? 24 : Math.min(days, 30); const counts = new Array(n).fill(0);
-    const start = new Date(); start.setHours(0, 0, 0, 0); if (!today) start.setDate(start.getDate() - (n - 1));
-    const slot = today ? 36e5 : 864e5; const nowIdx = today ? new Date().getHours() : n - 1;
-    times.forEach(t => { const i = Math.floor((t - start) / slot); if (i >= 0 && i < n) counts[i]++; });
+  function sparkSvg(times, period, since) {
+    const today = period === 'hoje';
+    const mid = new Date(); mid.setHours(0, 0, 0, 0);
+    // começo do gráfico: o início do período (no Total, o dia do primeiro lead)
+    let start = new Date(since || 0); start.setHours(0, 0, 0, 0);
+    if (!since) { const first = times.length ? Math.min(...times) : Date.now(); start = new Date(first); start.setHours(0, 0, 0, 0); }
+    if (period === '7d') { start = new Date(mid); start.setDate(start.getDate() - 6); }
+    if (period === '30d') { start = new Date(mid); start.setDate(start.getDate() - 29); }
+    const spanDays = Math.round((mid - start) / 864e5) + 1;
+    const monthly = !today && spanDays > 62; // período longo: uma barra por mês
+    let n, idxOf;
+    if (today) { n = 24; idxOf = t => Math.floor((t - mid) / 36e5); }
+    else if (monthly) { n = (mid.getFullYear() - start.getFullYear()) * 12 + mid.getMonth() - start.getMonth() + 1; idxOf = t => { const d = new Date(t); return (d.getFullYear() - start.getFullYear()) * 12 + d.getMonth() - start.getMonth(); }; }
+    else { n = spanDays; idxOf = t => { const d = new Date(t); d.setHours(0, 0, 0, 0); return Math.round((d - start) / 864e5); }; }
+    const counts = new Array(Math.max(n, 1)).fill(0); n = counts.length;
+    times.forEach(t => { const i = idxOf(t); if (i >= 0 && i < n) counts[i]++; });
+    const nowIdx = today ? new Date().getHours() : n - 1;
     const max = Math.max(1, ...counts); const W = 420, H = 170, pad = 22, bw = (W - pad) / n;
     const nice = max <= 4 ? max : Math.ceil(max / 2) * 2;
+    const lbl = (i) => { if (today) return `${i}h`; const d = new Date(start); if (monthly) { d.setDate(1); d.setMonth(start.getMonth() + i); return d.toLocaleDateString('pt-BR', { month: 'short', year: '2-digit' }); } d.setDate(start.getDate() + i); return d.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' }); };
     let bars = '';
     counts.forEach((c, i) => {
       const h = (c / nice) * (H - 30);
-      bars += `<rect x="${pad + i * bw + 1.5}" y="${H - 18 - h}" width="${Math.max(bw - 3, 2)}" height="${h}" rx="2" fill="var(--accent)" opacity="${i === nowIdx ? 1 : .7}"><title>${today ? `${i}h: ` : ''}${c} lead(s)</title></rect>`;
+      bars += `<rect x="${pad + i * bw + 1.5}" y="${H - 18 - h}" width="${Math.max(bw - 3, 2)}" height="${h}" rx="2" fill="var(--accent)" opacity="${i === nowIdx ? 1 : .7}"><title>${lbl(i)}: ${c} lead(s)</title></rect>`;
     });
-    const d0 = today ? '0h' : start.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' });
-    return `<svg class="spark" viewBox="0 0 ${W} ${H}" role="img" aria-label="${today ? 'Leads por hora' : 'Leads por dia'}">
+    const d0 = lbl(0);
+    return `<svg class="spark" viewBox="0 0 ${W} ${H}" role="img" aria-label="${today ? 'Leads por hora' : monthly ? 'Leads por mês' : 'Leads por dia'}">
       <line x1="${pad}" y1="${H - 18}" x2="${W}" y2="${H - 18}" stroke="var(--line)"/>
       <line x1="${pad}" y1="${12}" x2="${W}" y2="${12}" stroke="var(--line)" stroke-dasharray="3 4"/>
       <text x="0" y="16">${nice}</text><text x="0" y="${H - 18}">0</text>
       ${bars}
-      <text x="${pad}" y="${H - 3}">${d0}</text><text x="${W}" y="${H - 3}" text-anchor="end">${today ? '23h' : 'hoje'}</text></svg>`;
+      <text x="${pad}" y="${H - 3}">${d0}</text><text x="${W}" y="${H - 3}" text-anchor="end">${today ? '23h' : monthly ? 'este mês' : 'hoje'}</text></svg>`;
   }
 
   // ================= configurações =================
@@ -2008,13 +2032,13 @@
         return queueState();
       },
       'GET /api/dashboard': (b, q) => {
-        const days = q.get('days') === '0' ? 0 : (Number(q.get('days')) || 30); const md = new Date(); md.setHours(0, 0, 0, 0); const since = days === 0 ? md.getTime() : Date.now() - days * day; const all = [...chats.values()].filter(c => me.role === 'admin' || c.assigned_to === me.id);
+        const period = q.get('period') || '30d'; const days = period === 'hoje' ? 0 : 1; const since = periodSince(period); const all = [...chats.values()].filter(c => me.role === 'admin' || c.assigned_to === me.id);
         const inP = all.filter(c => c.created_at >= since);
         const resp = inP.filter(c => c.first_reply_at); const avg = resp.length ? resp.reduce((a, c) => a + (c.first_reply_at - c.created_at), 0) / resp.length : null;
         const byStage = stages.map(s => ({ stage: s.id, n: all.filter(c => c.stage === s.id).length }));
         const adMap = {}; inP.forEach(c => { const k = c.ad_title || 'Sem anúncio'; adMap[k] = (adMap[k] || 0) + 1; });
         const ADV = ['agendamento', 'documento', 'aprovado', 'comprou'];
-        return { days, leads: inP.length, fromAds: inP.filter(c => c.origin === 'anuncio').length, sales: all.filter(c => c.stage === 'comprou' && c.stage_changed_at >= since).length, visits: inP.filter(c => ADV.includes(c.stage)).length, lost: all.filter(c => ['perdido', 'arquivado'].includes(c.stage) && c.stage_changed_at >= since).length, waiting: all.filter(c => c.unread > 0 && !c.last_from_me && !['perdido', 'arquivado'].includes(c.stage)).length, avgResponseMs: avg, byStage,
+        return { period, since, days, leads: inP.length, fromAds: inP.filter(c => c.origin === 'anuncio').length, sales: all.filter(c => c.stage === 'comprou' && c.stage_changed_at >= since).length, visits: inP.filter(c => ADV.includes(c.stage)).length, lost: all.filter(c => ['perdido', 'arquivado'].includes(c.stage) && c.stage_changed_at >= since).length, waiting: all.filter(c => c.unread > 0 && !c.last_from_me && !['perdido', 'arquivado'].includes(c.stage)).length, avgResponseMs: avg, byStage,
           byAd: Object.entries(adMap).map(([title, n]) => ({ title, n })).sort((a, b) => b.n - a.n),
           byBroker: me.role !== 'admin' ? [] : users.filter(u => u.active).map(u => { const mine = all.filter(c => c.assigned_to === u.id); const r = mine.filter(c => c.first_reply_at && c.created_at >= since); return { id: u.id, name: u.name, leads: mine.filter(c => c.created_at >= since).length, avancados: mine.filter(c => ['agendamento', 'documento', 'aprovado', 'comprou'].includes(c.stage)).length, vendas: mine.filter(c => c.stage === 'comprou').length, resp: r.length ? r.reduce((a, c) => a + (c.first_reply_at - c.created_at), 0) / r.length : null }; }).sort((a, b) => b.leads - a.leads),
           perDay: inP.map(c => c.created_at) };
