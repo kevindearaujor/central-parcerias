@@ -225,16 +225,16 @@ route('POST', '/api/chats/:id/send', async (req, res, { user, params }) => {
   send(res, 200, { message: core.presentMsg(msg) });
 });
 
-// Envio de arquivo em binário puro (aceita até 100 MB)
-const MAX_UPLOAD = 100 * 1024 * 1024;
+// Envio de arquivo em binário puro (aceita até 300 MB)
+const MAX_UPLOAD = 300 * 1024 * 1024;
 route('POST', '/api/chats/:id/upload', async (req, res, { user, params, query }) => {
   const chat = requireChat(user, params.id);
   const len = Number(req.headers['content-length'] || 0);
-  if (len > MAX_UPLOAD) return fail(res, 413, 'Arquivo acima de 100 MB');
+  if (len > MAX_UPLOAD) return fail(res, 413, 'Arquivo acima de 300 MB');
   const tmp = path.join(core.MEDIA_DIR, `up_${Date.now()}_${crypto.randomBytes(6).toString('hex')}`);
   const size = await new Promise((resolve, reject) => {
     let n = 0; const out = fs.createWriteStream(tmp);
-    req.on('data', c => { n += c.length; if (n > MAX_UPLOAD) { req.destroy(); out.destroy(); reject(Object.assign(new Error('Arquivo acima de 100 MB'), { status: 413 })); } });
+    req.on('data', c => { n += c.length; if (n > MAX_UPLOAD) { req.destroy(); out.destroy(); reject(Object.assign(new Error('Arquivo acima de 300 MB'), { status: 413 })); } });
     req.pipe(out); out.on('finish', () => resolve(n)); out.on('error', reject); req.on('error', reject);
   }).catch(e => { try { fs.unlinkSync(tmp); } catch {} throw e; });
   if (!size) { try { fs.unlinkSync(tmp); } catch {} return fail(res, 400, 'Arquivo vazio'); }
@@ -243,7 +243,7 @@ route('POST', '/api/chats/:id/upload', async (req, res, { user, params, query })
   try {
     const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
     const baseUrl = host && host.includes('.') ? `https://${host}` : null;
-    const msg = await core.sendFile(user, chat, { file: tmp, size, mime: req.headers['content-type'], fileName, caption, baseUrl });
+    const msg = await core.sendFile(user, chat, { file: tmp, size, mime: req.headers['content-type'], fileName, caption, baseUrl, asDoc: query.get('doc') === '1' });
     send(res, 200, { message: core.presentMsg(msg) });
   } catch (e) { try { fs.unlinkSync(tmp); } catch {} throw e; }
 });
@@ -539,12 +539,12 @@ route('POST', '/api/quick-replies/:id/media', async (req, res, { user, params, q
   if (!r) return fail(res, 404, 'Resposta rápida não encontrada');
   const list = qrMedia(r);
   if (list.length >= QR_MAX_FILES) return fail(res, 400, `Máximo de ${QR_MAX_FILES} arquivos por resposta`);
-  if (Number(req.headers['content-length'] || 0) > MAX_UPLOAD) return fail(res, 413, 'Arquivo acima de 100 MB');
+  if (Number(req.headers['content-length'] || 0) > MAX_UPLOAD) return fail(res, 413, 'Arquivo acima de 300 MB');
   const f = `${r.id}_${Date.now()}_${crypto.randomBytes(6).toString('hex')}`;
   const dest = path.join(QR_DIR, f);
   const size = await new Promise((resolve, reject) => {
     let n = 0; const out = fs.createWriteStream(dest);
-    req.on('data', c => { n += c.length; if (n > MAX_UPLOAD) { req.destroy(); out.destroy(); reject(Object.assign(new Error('Arquivo acima de 100 MB'), { status: 413 })); } });
+    req.on('data', c => { n += c.length; if (n > MAX_UPLOAD) { req.destroy(); out.destroy(); reject(Object.assign(new Error('Arquivo acima de 300 MB'), { status: 413 })); } });
     req.pipe(out); out.on('finish', () => resolve(n)); out.on('error', reject); req.on('error', reject);
   }).catch(e => { try { fs.unlinkSync(dest); } catch {} throw e; });
   if (!size) { try { fs.unlinkSync(dest); } catch {} return fail(res, 400, 'Arquivo vazio'); }

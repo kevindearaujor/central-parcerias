@@ -82,10 +82,10 @@ async function sendText(number, text, quoted) {
 }
 
 async function sendMedia(number, { mediatype, mimetype, base64, fileName, caption }) {
-  // arquivos grandes demoram para subir ao WhatsApp: espera até 5 minutos
+  // arquivos grandes demoram para subir ao WhatsApp: espera até 10 minutos
   return call('POST', `/message/sendMedia/${enc(INSTANCE)}`, {
     number, mediatype, mimetype, media: base64, fileName, caption: caption || '',
-  }, 5 * 60e3);
+  }, 10 * 60e3);
 }
 
 // Áudio de voz (aparece para o cliente como áudio gravado, não como arquivo)

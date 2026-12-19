@@ -7,6 +7,7 @@ const { db, rowChat, rowMsg, getSetting, setSetting, STAGE_IDS, FUNNEL_IDS, newR
 const evo = require('./evolution');
 const push = require('./push');
 const avisos = require('./avisos');
+const media = require('./media');
 function onlineIds() { const s = new Set(); for (const u of clients.values()) s.add(u.id); return s; }
 
 // ================= avisos no celular =================
@@ -672,7 +673,7 @@ async function sendMedia(user, chat, { base64, mime, fileName, caption }) {
 }
 
 // Arquivo grande: o WhatsApp busca o arquivo num endereço interno temporário (sem passar tudo pelo JSON)
-const MAX_MEDIA = 16 * 1024 * 1024;       // fotos e vídeos acima disso vão como documento
+const MAX_MEDIA = 16 * 1024 * 1024;       // áudio acima disso vai como documento (fotos e vídeos: ver media.js)
 const temp = new Map();                     // token -> { file, mime, name, exp }
 // O endereço precisa ser o público (com .com.br): a ponte do WhatsApp não aceita endereços internos sem domínio
 function tempUrl(file, mime, name, baseUrl) {
@@ -688,20 +689,55 @@ function takeTemp(token) {
 }
 setInterval(() => { for (const [k, t] of temp) if (t.exp < Date.now()) temp.delete(k); }, 60e3);
 
-async function sendFile(user, chat, { file, size, mime, fileName, caption, baseUrl }) {
-  mime = (mime || 'application/octet-stream').split(';')[0];
-  let mediatype = mime.startsWith('image/') ? 'image' : mime.startsWith('video/') ? 'video' : mime.startsWith('audio/') ? 'audio' : 'document';
-  if ((mediatype === 'image' || mediatype === 'video' || mediatype === 'audio') && size > MAX_MEDIA) mediatype = 'document';
+// envia um arquivo como mídia (foto/vídeo/áudio) ou documento pela ponte do WhatsApp
+async function sendMediaOnce(chat, { mediatype, file, size, mime, fileName, caption, baseUrl }) {
   const { token, url } = tempUrl(file, mime, fileName, baseUrl);
-  let res;
-  try { res = await evo.sendMedia(numberFor(chat), { mediatype, mimetype: mime, base64: url, fileName, caption }); }
+  try { return await evo.sendMedia(numberFor(chat), { mediatype, mimetype: mime, base64: url, fileName, caption }); }
   catch (e) {
     // plano B: se a ponte recusar o endereço, manda o arquivo direto (até 40 MB)
     if (!(e instanceof evo.EvoError) || size > 40 * 1024 * 1024) throw e;
     console.warn('[arquivo] envio por endereço recusado, tentando direto:', e.message.slice(0, 200));
-    res = await evo.sendMedia(numberFor(chat), { mediatype, mimetype: mime, base64: fs.readFileSync(file).toString('base64'), fileName, caption });
+    return evo.sendMedia(numberFor(chat), { mediatype, mimetype: mime, base64: fs.readFileSync(file).toString('base64'), fileName, caption });
   }
   finally { temp.delete(token); }
+}
+
+async function sendFile(user, chat, { file, size, mime, fileName, caption, baseUrl, asDoc }) {
+  mime = (mime || 'application/octet-stream').split(';')[0];
+  const extra = []; // arquivos temporários criados na conversão
+  let send = { mediatype: 'document', file, size, mime, fileName };
+  if (mime.startsWith('audio/') && !asDoc && size <= MAX_MEDIA) send.mediatype = 'audio';
+  else if (!asDoc && (mime.startsWith('image/') || mime.startsWith('video/'))) {
+    // foto e vídeo vão como mídia de verdade (aparecem na conversa, não como arquivo)
+    const prep = await media.prepare({ file, size, mime, fileName });
+    if (prep) { send = { mediatype: prep.kind, file: prep.file, size: prep.size, mime: prep.mime, fileName: prep.fileName, info: prep.info }; if (prep.file !== file) extra.push(prep.file); }
+  }
+  let res;
+  try { res = await sendMediaOnce(chat, { ...send, caption, baseUrl }); }
+  catch (e) {
+    if (!(e instanceof evo.EvoError) || send.mediatype === 'document' || send.mediatype === 'audio') { extra.forEach(f => { try { fs.unlinkSync(f); } catch {} }); throw e; }
+    console.warn(`[${send.mediatype}] WhatsApp recusou como mídia (${(send.size / 1048576).toFixed(1)} MB):`, e.message.slice(0, 200));
+    let retried = false;
+    if (send.mediatype === 'video' && send.size > media.VIDEO_SAFE) {
+      // plano B: vídeo menor (até 15 MB), que qualquer WhatsApp aceita
+      const small = await media.shrinkVideo(send.file, send.info);
+      if (small) {
+        extra.push(small.file);
+        try { res = await sendMediaOnce(chat, { mediatype: 'video', file: small.file, size: small.size, mime: 'video/mp4', fileName: send.fileName, caption, baseUrl }); send = { ...send, file: small.file, size: small.size }; retried = true; }
+        catch (e2) { console.warn('[vídeo] versão reduzida também recusada:', e2.message.slice(0, 200)); }
+      }
+    }
+    if (!retried) {
+      // plano C: manda o original como arquivo
+      send = { mediatype: 'document', file, size, mime, fileName };
+      try { res = await sendMediaOnce(chat, { ...send, caption, baseUrl }); }
+      catch (e3) { extra.forEach(f => { try { fs.unlinkSync(f); } catch {} }); throw e3; }
+    }
+  }
+  const mediatype = send.mediatype; mime = send.mime; fileName = send.fileName;
+  // guarda só o arquivo que foi de fato enviado
+  for (const f of [file, ...extra]) if (f !== send.file) { try { fs.unlinkSync(f); } catch {} }
+  file = send.file;
   const id = res?.key?.id || `out_${Date.now()}`;
   const ts = res?.messageTimestamp ? toMs(res.messageTimestamp) : Date.now();
   try { fs.renameSync(file, mediaFile(id)); } catch { try { fs.unlinkSync(file); } catch {} }

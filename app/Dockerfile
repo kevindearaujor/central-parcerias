@@ -1,5 +1,7 @@
 FROM node:22-alpine
 WORKDIR /app
+# ffmpeg: converte vídeos e fotos para irem como mídia no WhatsApp
+RUN apk add --no-cache ffmpeg
 ENV NODE_ENV=production NODE_NO_WARNINGS=1 DATA_DIR=/app/data
 COPY package.json ./
 COPY src ./src

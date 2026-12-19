@@ -14,6 +14,8 @@
     gear: P('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>'),
     search: P('<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/>'),
     send: P('<path d="M22 2L11 13M22 2l-7 20-4-9-9-4z"/>'),
+    play: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l11-6.5z"/></svg>',
+    image: P('<rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.8"/><path d="M21 15l-5-5L5 21"/>'),
     clip: P('<path d="M21.4 11.1l-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/>'),
     back: P('<path d="M15 18l-6-6 6-6"/>'),
     info: P('<circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/>'),
@@ -700,8 +702,10 @@
         <div class="reply-bar" id="reply-bar" hidden></div>
         <div class="attach-preview" id="attach-preview" hidden></div>
         <div class="composer-row">
-          <button class="icon-btn" id="attach-btn" type="button" aria-label="Anexar arquivo" title="Anexar arquivo">${I.clip}</button>
+          <button class="icon-btn" id="attach-btn" type="button" aria-label="Anexar arquivo (documento)" title="Arquivo (vai como documento)">${I.clip}</button>
+          <button class="icon-btn" id="media-btn" type="button" aria-label="Enviar fotos e vídeos" title="Fotos e vídeos">${I.image}</button>
           <input type="file" id="file-in" hidden>
+          <input type="file" id="media-in" accept="image/*,video/*" multiple hidden>
           <textarea id="compose" rows="1" placeholder="Digite uma mensagem. Use / para respostas rápidas"></textarea>
           <button class="send-btn" id="send-btn" type="button" aria-label="Enviar">${I.send}</button>
           <button class="send-btn mic-btn" id="mic-btn" type="button" aria-label="Gravar áudio" title="Gravar áudio">${I.mic}</button>
@@ -772,7 +776,7 @@
     const src = m._tmp ? (m._blob || '') : DEMO ? demoMedia(m) : `/api/media/${encodeURIComponent(m.id)}`;
     let media = '';
     if (m._tmp && m.kind !== 'text') {
-      media = (m._blob ? `<img class="media" src="${m._blob}" alt="Imagem">` : `<div class="doc">${I.doc}<span>${esc(m.file_name || 'Arquivo')}</span></div>`)
+      media = (m._blob ? (m.kind === 'video' ? `<video class="media" src="${m._blob}#t=0.1" muted playsinline preload="metadata"></video>` : `<img class="media" src="${m._blob}" alt="Imagem">`) : `<div class="doc">${I.doc}<span>${esc(m.file_name || 'Arquivo')}</span></div>`)
         + (m.status === 'SENDING' ? `<div class="up-bar"><i data-upbar="${esc(m.id)}" style="width:${m._up || 0}%"></i></div>` : '');
     }
     else if (m.deleted) media = '';
@@ -794,7 +798,7 @@
       else if (st === 'SERVER_ACK') ticks = `<span class="ticks">${I.check}</span>`;
       else if (st === 'ERROR') ticks = `<span class="ticks" style="color:var(--danger)">${I.alert}</span>`;
       else ticks = `<span class="ticks">${I.clock}</span>`;
-      if (m._tmp && st === 'SENDING' && m.kind !== 'text') ticks = `<span class="up-txt num" data-up="${esc(m.id)}">${(m._up || 0) < 100 ? `${m._up || 0}%` : 'Enviando ao WhatsApp…'}</span>` + ticks;
+      if (m._tmp && st === 'SENDING' && m.kind !== 'text') ticks = `<span class="up-txt num" data-up="${esc(m.id)}">${(m._up || 0) < 100 ? `${m._up || 0}%` : (m._done || 'Enviando ao WhatsApp…')}</span>` + ticks;
       if (m._tmp && st === 'ERROR') ticks = `<button class="retry" data-retry="${esc(m.id)}">Não enviado · Tentar de novo</button>` + ticks;
     }
     const who = m.from_me ? (author ? author.name : 'Pelo celular') : '';
@@ -846,7 +850,7 @@
     dropTemp(id, tmp);
     if (t.kind === 'text') queueText(id, t.body, t._replyTo);
     else if (t._qr) queueQuickFile(id, t._qr, t._idx, t.body);
-    else queueFile(id, t._file, t.body);
+    else queueFile(id, t._file, t.body, t._asDoc);
   }
   let sendChain = Promise.resolve();
   function queueText(chatId, text, replyId) {
@@ -858,16 +862,18 @@
     sendChain = sendChain.then(() => A.post(`/api/chats/${encodeURIComponent(chatId)}/send`, { text, replyTo: replyId || null })
       .then(r => resolveTemp(chatId, tmp, r.message)).catch(e => failTemp(chatId, tmp, e)));
   }
-  function queueFile(chatId, file, caption) {
+  function queueFile(chatId, file, caption, asDoc, blobUrl) {
     const tmp = 'tmp_' + Math.random().toString(36).slice(2);
-    const isImg = (file.type || '').startsWith('image/') && file.size <= 16 * 1024 * 1024;
-    const t = { id: tmp, chat_id: chatId, from_me: true, kind: isImg ? 'image' : 'document', body: caption || '', file_name: file.name, ts: Date.now(), status: 'SENDING', author_id: S.me.id, _tmp: true, _up: 0, _file: file, _blob: isImg ? URL.createObjectURL(file) : null };
+    const type = file.type || '';
+    const kind = asDoc ? 'document' : type.startsWith('image/') ? 'image' : type.startsWith('video/') ? 'video' : 'document';
+    const done = kind === 'video' ? 'Preparando o vídeo…' : 'Enviando ao WhatsApp…';
+    const t = { id: tmp, chat_id: chatId, from_me: true, kind, body: caption || '', file_name: file.name, ts: Date.now(), status: 'SENDING', author_id: S.me.id, _tmp: true, _up: 0, _file: file, _asDoc: !!asDoc, _done: done, _blob: kind === 'image' || kind === 'video' ? (blobUrl || URL.createObjectURL(file)) : null };
     addTemp(chatId, t);
     uploadFile(chatId, file, caption, p => {
       t._up = p;
-      const el = document.querySelector(`[data-up="${tmp}"]`); if (el) el.textContent = p < 100 ? `${p}%` : 'Enviando ao WhatsApp…';
+      const el = document.querySelector(`[data-up="${tmp}"]`); if (el) el.textContent = p < 100 ? `${p}%` : done;
       const bar = document.querySelector(`[data-upbar="${tmp}"]`); if (bar) bar.style.width = `${p}%`;
-    }).then(r => resolveTemp(chatId, tmp, r.message)).catch(e => failTemp(chatId, tmp, e));
+    }, asDoc).then(r => resolveTemp(chatId, tmp, r.message)).catch(e => failTemp(chatId, tmp, e));
   }
   // resposta rápida com mídia: 1 arquivo leva o texto como legenda; vários = texto primeiro e depois os arquivos
   function queueQuick(chatId, qr, text) {
@@ -927,13 +933,13 @@
     renderMessages(false); el.scrollTop = el.scrollHeight - h;
   }
 
-  let pendingFile = null; let pendingQr = null;
+  let pendingFile = null; let pendingQr = null; let pendingMedia = null;
   function bindComposer() {
     pendingQr = null;
     const ta = $('#compose'); const pop = $('#qr-pop'); let sel = 0; let items = [];
     const autosize = () => { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 140) + 'px'; toggleMic(); };
     // microfone no lugar do enviar quando a caixa está vazia (igual ao WhatsApp)
-    const toggleMic = () => { const empty = !ta.value.trim() && !pendingFile && !pendingQr; $('#send-btn').hidden = empty; $('#mic-btn').hidden = !empty; };
+    const toggleMic = () => { const empty = !ta.value.trim() && !pendingFile && !pendingQr && !pendingMedia; $('#send-btn').hidden = empty; $('#mic-btn').hidden = !empty; };
     bindRecorder(toggleMic);
     const draftKey = 'draft:' + S.current;
     ta.value = store.get(draftKey, ''); autosize();
@@ -973,25 +979,45 @@
       if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && window.matchMedia('(min-width: 761px)').matches) { e.preventDefault(); doSend(); }
     });
     $('#send-btn').onclick = doSend;
+    const MAX_UP = 300 * 1024 * 1024;
+    const clearPending = () => { (pendingMedia || []).forEach(x => x.url && URL.revokeObjectURL(x.url)); pendingFile = null; pendingMedia = null; $('#attach-preview').hidden = true; toggleMic(); };
     $('#attach-btn').onclick = () => $('#file-in').click();
+    $('#media-btn').onclick = () => $('#media-in').click();
+    // clipe: qualquer arquivo, sempre como documento (foto vai em qualidade original)
     $('#file-in').onchange = e => {
       const f = e.target.files[0]; e.target.value = '';
       if (!f) return;
-      if (f.size > 100 * 1024 * 1024) return toast('Arquivo acima de 100 MB. Compacte ou divida antes de enviar.', true);
-      pendingFile = f; pendingQr = null;
+      if (f.size > MAX_UP) return toast('Arquivo acima de 300 MB. Compacte ou divida antes de enviar.', true);
+      clearPending(); pendingFile = f; pendingQr = null;
       const mb = (f.size / 1048576).toFixed(1).replace('.', ',');
-      const big = f.size > 16 * 1024 * 1024 && /^(image|video|audio)\//.test(f.type);
       const ap = $('#attach-preview'); ap.hidden = false;
-      ap.innerHTML = `${I.doc}<span>${esc(f.name)} · ${mb} MB${big ? ' · vai como documento' : ''}</span><span class="up-pct num" id="up-pct"></span><button class="icon-btn" id="rm-file" aria-label="Remover anexo">${I.x}</button>`;
-      $('#rm-file').onclick = () => { pendingFile = null; ap.hidden = true; toggleMic(); };
+      ap.innerHTML = `${I.doc}<span>${esc(f.name)} · ${mb} MB · vai como documento</span><span class="up-pct num" id="up-pct"></span><button class="icon-btn" id="rm-file" aria-label="Remover anexo">${I.x}</button>`;
+      $('#rm-file').onclick = clearPending;
       ta.placeholder = 'Legenda (opcional)'; ta.focus(); toggleMic();
+    };
+    // fotos e vídeos: vão como mídia (aparecem na conversa do cliente, não como arquivo)
+    $('#media-in').onchange = e => {
+      let files = [...e.target.files]; e.target.value = '';
+      if (!files.length) return;
+      const big = files.filter(f => f.size > MAX_UP); if (big.length) toast(`${big.map(f => f.name).join(', ')}: acima de 300 MB`, true);
+      files = files.filter(f => f.size <= MAX_UP && /^(image|video)\//.test(f.type || '')).slice(0, 10);
+      if (!files.length) return;
+      clearPending(); pendingQr = null;
+      pendingMedia = files.map(f => ({ file: f, url: URL.createObjectURL(f), video: f.type.startsWith('video/') }));
+      const total = files.reduce((a, f) => a + f.size, 0);
+      const ap = $('#attach-preview'); ap.hidden = false;
+      ap.innerHTML = `<div class="media-thumbs">${pendingMedia.map(x => x.video ? `<span class="mthumb"><video src="${x.url}#t=0.1" muted playsinline preload="metadata"></video><i>${I.play || '▶'}</i></span>` : `<span class="mthumb"><img src="${x.url}" alt=""></span>`).join('')}</div>
+        <span>${files.length} ${files.length > 1 ? 'itens' : (pendingMedia[0].video ? 'vídeo' : 'foto')} · ${(total / 1048576).toFixed(1).replace('.', ',')} MB</span><button class="icon-btn" id="rm-file" aria-label="Remover">${I.x}</button>`;
+      $('#rm-file').onclick = clearPending;
+      ta.placeholder = files.length > 1 ? 'Legenda (vai na primeira)' : 'Legenda (opcional)'; ta.focus(); toggleMic();
     };
     async function doSend() {
       const text = ta.value.trim(); const id = S.current;
-      if (!text && !pendingFile) return;
+      if (!text && !pendingFile && !pendingMedia) return;
       // o balão aparece na hora; o envio continua por trás
       if (pendingQr) { queueQuick(id, pendingQr, text); pendingQr = null; $('#attach-preview').hidden = true; clearReply(); }
-      else if (pendingFile) { queueFile(id, pendingFile, text); pendingFile = null; $('#attach-preview').hidden = true; }
+      else if (pendingMedia) { pendingMedia.forEach((x, i) => queueFile(id, x.file, i === 0 ? text : '', false, x.url)); pendingMedia = null; $('#attach-preview').hidden = true; }
+      else if (pendingFile) { queueFile(id, pendingFile, text, true); pendingFile = null; $('#attach-preview').hidden = true; }
       else { queueText(id, text, replyTo); clearReply(); }
       ta.value = ''; store.set(draftKey, ''); autosize(); pop.hidden = true; toggleMic();
       ta.focus();
@@ -1145,11 +1171,11 @@
   }
 
   // envio de arquivo com barra de progresso
-  function uploadFile(chatId, file, caption, onProgress) {
+  function uploadFile(chatId, file, caption, onProgress, asDoc) {
     if (DEMO) return A.post(`/api/chats/${encodeURIComponent(chatId)}/media`, { base64: '', mime: file.type || 'application/octet-stream', fileName: file.name, caption });
     return new Promise((resolve, reject) => {
       const x = new XMLHttpRequest();
-      const q = `name=${encodeURIComponent(file.name)}&caption=${encodeURIComponent(caption || '')}`;
+      const q = `name=${encodeURIComponent(file.name)}&caption=${encodeURIComponent(caption || '')}${asDoc ? '&doc=1' : ''}`;
       x.open('POST', `/api/chats/${encodeURIComponent(chatId)}/upload?${q}`);
       x.setRequestHeader('X-Requested-With', 'plataforma');
       x.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
