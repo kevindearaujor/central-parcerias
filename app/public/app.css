@@ -663,3 +663,5 @@ body:has(.sel-bar:not([hidden])) .demo-banner { display: none; }
 .mthumb i { position: absolute; inset: 0; display: grid; place-items: center; color: #fff; background: rgba(0,0,0,.25); }
 .mthumb i svg { width: 18px; height: 18px; }
 .msg.sending video.media { max-height: 320px; }
+
+.pill.bought { background: rgba(37,211,102,.16); color: #1f9d55; font-size: 11px; padding: 1px 8px; border-radius: 999px; font-weight: 600; margin-left: 6px; vertical-align: 1px; }

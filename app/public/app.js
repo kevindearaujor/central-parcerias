@@ -127,6 +127,8 @@
   const tagById = (id) => S.tags.find(t => t.id === id);
   const stageName = (id) => (id === 'novo' ? 'Aguardando 1ª resposta' : ([...S.stages, ...S.outStages].find(s => s.id === id) || {}).name || id);
   const isOut = (c) => c.stage === 'perdido' || c.stage === 'arquivado';
+  // quem comprou sai das conversas e fica em Arquivados; volta a aparecer se mandar mensagem nova
+  const boughtHidden = (c) => c.stage === 'comprou' && !(c.unread > 0) && c.id !== S.current;
   const inFunnel = (c) => S.stages.some(s => s.id === c.stage);
   const isAdmin = () => S.me?.role === 'admin';
   const brokers = () => S.users.filter(u => u.active && !u.deleted);
@@ -546,6 +548,7 @@
     const q = S.q.trim().toLowerCase(); const qd = q.replace(/\D/g, '');
     return [...S.chats.values()].filter(c => {
       if (isOut(c)) return false;
+      if (boughtHidden(c) && !q && S.stageFilter !== 'comprou') return false;
       if (S.filter === 'mine' && c.assigned_to !== S.me.id) return false;
       if (S.filter === 'unread' && !(c.unread > 0 || c.assigned_to == null)) return false;
       if (S.tagFilter && !c.tags.includes(Number(S.tagFilter))) return false;
@@ -560,7 +563,7 @@
   }
   function renderListFilters() {
     const tabs = $('#tabs'); if (!tabs) return;
-    const all = [...S.chats.values()].filter(c => !isOut(c));
+    const all = [...S.chats.values()].filter(c => !isOut(c) && !boughtHidden(c));
     const counts = {
       all: all.length, mine: all.filter(c => c.assigned_to === S.me.id).length,
       unread: all.filter(c => c.unread > 0 || c.assigned_to == null).length,
@@ -743,7 +746,7 @@
     $('#head-stage').onchange = e => {
       const v = e.target.value;
       if (v === 'perdido' || v === 'arquivado') { renderChatHead(); confirmOut(c, v); }
-      else patchChat({ stage: v });
+      else { patchChat({ stage: v }); if (v === 'comprou') toast('Venda registrada! O lead sai das conversas e fica em Perdidos e arquivados › Arquivados.'); }
     };
     const ha = $('#head-assign'); if (ha) ha.onchange = e => patchChat({ assigned_to: e.target.value ? Number(e.target.value) : null });
   }
@@ -1541,7 +1544,7 @@
   // ================= perdidos e arquivados =================
   function renderArchive() {
     $('#view').innerHTML = `<div class="page">
-      <div class="page-head"><div><h1>Perdidos e arquivados</h1><p>Leads que saíram das conversas e do funil. Se o cliente voltar a mandar mensagem, o lead volta sozinho.</p></div></div>
+      <div class="page-head"><div><h1>Perdidos e arquivados</h1><p>Leads que saíram das conversas. Os que compraram ficam em Arquivados e continuam contando como venda no funil e no painel. Se o cliente voltar a mandar mensagem, o lead volta sozinho para as conversas.</p></div></div>
       <div class="tabs" id="arc-tabs" style="margin-bottom:12px"></div>
       <div class="panel" style="padding:0"><div id="arc-list"></div></div></div>`;
     renderArchiveList();
@@ -1549,17 +1552,18 @@
   function renderArchiveList() {
     const tabs = $('#arc-tabs'); const el = $('#arc-list'); if (!tabs || !el) return;
     const all = [...S.chats.values()];
-    const n = { perdido: all.filter(c => c.stage === 'perdido').length, arquivado: all.filter(c => c.stage === 'arquivado').length };
+    const inTab = (c, t) => t === 'arquivado' ? (c.stage === 'arquivado' || c.stage === 'comprou') : c.stage === t;
+    const n = { perdido: all.filter(c => inTab(c, 'perdido')).length, arquivado: all.filter(c => inTab(c, 'arquivado')).length };
     tabs.innerHTML = [['perdido', 'Perdidos'], ['arquivado', 'Arquivados']].map(([k, l]) => `<button class="tab ${S.archiveTab === k ? 'active' : ''}" data-a="${k}">${l}<span class="count">${n[k]}</span></button>`).join('');
     tabs.onclick = e => { const b = e.target.closest('[data-a]'); if (b) { S.archiveTab = b.dataset.a; renderArchiveList(); } };
-    const list = all.filter(c => c.stage === S.archiveTab).sort((a, b) => (b.stage_changed_at || 0) - (a.stage_changed_at || 0));
-    if (!list.length) { el.innerHTML = `<div class="empty">${S.archiveTab === 'perdido' ? I.lost : I.archive}<strong>${S.archiveTab === 'perdido' ? 'Nenhum lead perdido' : 'Nenhum lead arquivado'}</strong><span>Na conversa, escolha Perdido ou Arquivado no seletor de etapa, no topo do chat.</span></div>`; return; }
+    const list = all.filter(c => inTab(c, S.archiveTab)).sort((a, b) => (b.stage_changed_at || 0) - (a.stage_changed_at || 0));
+    if (!list.length) { el.innerHTML = `<div class="empty">${S.archiveTab === 'perdido' ? I.lost : I.archive}<strong>${S.archiveTab === 'perdido' ? 'Nenhum lead perdido' : 'Nenhum lead arquivado'}</strong><span>Na conversa, escolha Perdido, Arquivado ou Comprou no seletor de etapa, no topo do chat.</span></div>`; return; }
     el.innerHTML = list.map(c => {
       const b = c.assigned_to ? userById(c.assigned_to) : null;
       return `<div class="arc-row">
         ${avatarHtml(c)}
-        <div class="grow"><strong>${esc(chatName(c))}</strong><small>${esc(c.ad_title || 'Sem anúncio')} · ${esc(b ? b.name : 'Fila')} · ${S.archiveTab === 'perdido' ? 'perdido' : 'arquivado'} ${esc(fmtTime(c.stage_changed_at))}</small></div>
-        <div class="arc-actions"><button class="btn sm" data-open="${esc(c.id)}">Ver conversa</button><button class="btn sm primary" data-restore="${esc(c.id)}">${I.undo}Reativar</button></div>
+        <div class="grow"><strong>${esc(chatName(c))}${c.stage === 'comprou' ? ' <span class="pill bought">Comprou</span>' : ''}</strong><small>${esc(c.ad_title || 'Sem anúncio')} · ${esc(b ? b.name : 'Fila')} · ${c.stage === 'comprou' ? 'comprou' : S.archiveTab === 'perdido' ? 'perdido' : 'arquivado'} ${esc(fmtTime(c.stage_changed_at))}</small></div>
+        <div class="arc-actions"><button class="btn sm" data-open="${esc(c.id)}">Ver conversa</button>${c.stage === 'comprou' ? '' : `<button class="btn sm primary" data-restore="${esc(c.id)}">${I.undo}Reativar</button>`}</div>
       </div>`;
     }).join('');
     el.onclick = async e => {
