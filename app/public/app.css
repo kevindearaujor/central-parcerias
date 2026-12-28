@@ -665,3 +665,11 @@ body:has(.sel-bar:not([hidden])) .demo-banner { display: none; }
 .msg.sending video.media { max-height: 320px; }
 
 .pill.bought { background: rgba(37,211,102,.16); color: #1f9d55; font-size: 11px; padding: 1px 8px; border-radius: 999px; font-weight: 600; margin-left: 6px; vertical-align: 1px; }
+
+/* origem e distribuir como lead novo */
+.link-btn { border: 0; background: none; color: var(--accent); font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; padding: 0; margin-left: 6px; display: inline-flex; align-items: center; gap: 3px; text-transform: none; letter-spacing: 0; }
+.link-btn svg { width: 13px; height: 13px; }
+.og-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.og-chips .chip { border: 1px solid var(--line); background: var(--surface-2); cursor: pointer; font: inherit; font-size: 12.5px; padding: 4px 10px; border-radius: 999px; color: var(--fg); }
+.og-chips .chip:hover { border-color: var(--accent); }
+#as-new svg { width: 16px; height: 16px; }

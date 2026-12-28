@@ -104,6 +104,13 @@ async function deleteForEveryone(remoteJid, id, fromMe = true) {
   return call('DELETE', `/chat/deleteMessageForEveryone/${enc(INSTANCE)}`, { id, remoteJid, fromMe });
 }
 
+// Mensagens recentes que a ponte guardou (para recuperar as que o aviso automático não entregou)
+async function findMessages(page = 1, offset = 50) {
+  const r = await call('POST', `/chat/findMessages/${enc(INSTANCE)}`, { where: {}, page, offset }, 60e3);
+  const m = r?.messages || r;
+  return { records: Array.isArray(m?.records) ? m.records : (Array.isArray(m) ? m : []), pages: Number(m?.pages) || 1 };
+}
+
 async function getMediaBase64(messageId) {
   return call('POST', `/chat/getBase64FromMediaMessage/${enc(INSTANCE)}`, {
     message: { key: { id: messageId } }, convertToMp4: false,
@@ -196,5 +203,5 @@ module.exports = {
   avisos,
   INSTANCE, WEBHOOK_URL, EvoError,
   connectionState, createInstance, setWebhook, connect, logout,
-  sendText, sendMedia, sendVoice, editMessage, deleteForEveryone, getMediaBase64, profilePicture, markRead, ownProfile,
+  findMessages, sendText, sendMedia, sendVoice, editMessage, deleteForEveryone, getMediaBase64, profilePicture, markRead, ownProfile,
 };

@@ -693,6 +693,12 @@ route('GET', '/api/wa/profile', async (req, res, { query }) => {
   send(res, 200, { connected: true, name: profileCache.data.name, picture: profileCache.data.picture });
 });
 
+route('POST', '/api/wa/sync', async (req, res, { user }) => {
+  adminOnly(user);
+  const r = await core.syncRecent({ maxPages: 10, hours: 72 });
+  if (r.skipped) return fail(res, 400, 'O WhatsApp precisa estar conectado para sincronizar');
+  send(res, 200, r);
+});
 route('POST', '/api/wa/logout', async (req, res, { user }) => {
   adminOnly(user);
   try { await evo.logout(); } catch (e) { console.warn('[wa] logout:', e.message); }

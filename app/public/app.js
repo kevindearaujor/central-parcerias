@@ -1255,8 +1255,9 @@
         <div class="phone ${c.phone ? 'num' : ''}">${esc(phoneLabel(c))}</div>
         ${c.push_name && c.name ? `<div class="phone">No WhatsApp: ${esc(c.push_name)}</div>` : ''}
       </div>
-      ${c.origin === 'anuncio' ? `<div class="detail-sec"><span class="label">Origem</span>
-        <div class="ad-card"><strong>${esc(c.ad_title || 'Anúncio')}</strong>${c.ad_url ? `<a href="${esc(c.ad_url)}" target="_blank" rel="noopener">Abrir anúncio</a>` : ''}</div></div>` : ''}
+      ${c.origin === 'anuncio' || isAdmin() ? `<div class="detail-sec"><span class="label">Origem${isAdmin() ? ` <button class="link-btn" id="edit-origin">${I.edit}Editar</button>` : ''}</span>
+        <div class="ad-card"><strong>${esc(c.ad_title || (c.origin === 'anuncio' ? 'Anúncio' : 'Sem origem definida'))}</strong>${c.origin === 'anuncio' ? '' : '<small style="color:var(--muted)">Não veio de anúncio</small>'}${c.ad_url ? `<a href="${esc(c.ad_url)}" target="_blank" rel="noopener">Abrir anúncio</a>` : ''}</div></div>` : ''}
+      ${isAdmin() ? `<div class="detail-sec"><button class="btn" id="as-new" style="width:100%;justify-content:center">${I.send}Distribuir como lead novo</button></div>` : ''}
       <div class="detail-sec"><span class="label">Etiquetas</span>
         <div class="tag-pick">${S.tags.map(t => `<button class="${c.tags.includes(t.id) ? 'on' : ''}" data-tag="${t.id}" style="${c.tags.includes(t.id) ? `color:${esc(t.color)}` : ''}"><span class="sw" style="background:${esc(t.color)}"></span><span style="color:var(--fg)">${esc(t.name)}</span></button>`).join('') || '<span class="phone">Crie etiquetas em Configurações.</span>'}</div>
       </div>
@@ -1271,9 +1272,45 @@
       </div>`;
     $('#close-detail').onclick = () => toggleDetail(false);
     $('#rename').onclick = () => renameModal(c);
+    const eo = $('#edit-origin'); if (eo) eo.onclick = () => originModal(c);
+    const an = $('#as-new'); if (an) an.onclick = () => asNewModal(c);
     el.querySelectorAll('[data-tag]').forEach(b => b.onclick = () => {
       const id = Number(b.dataset.tag); const set = new Set(c.tags); set.has(id) ? set.delete(id) : set.add(id);
       patchChat({ tags: [...set] });
+    });
+  }
+  // origem do lead (empreendimento / anúncio) — só administrador
+  function originModal(c) {
+    const known = [...new Set([...S.chats.values()].map(x => x.ad_title).filter(t => t && t !== 'Anúncio'))].sort((a, b) => a.localeCompare(b, 'pt-BR'));
+    modal(`<h3>Origem do lead</h3>
+      <div class="field"><label for="og-title">Empreendimento ou anúncio</label>
+        <input class="input" id="og-title" list="og-list" maxlength="120" placeholder="Ex.: Lyne Santo Amaro" value="${esc(c.ad_title && c.ad_title !== 'Anúncio' ? c.ad_title : '')}">
+        <datalist id="og-list">${known.map(t => `<option value="${esc(t)}">`).join('')}</datalist></div>
+      ${known.length ? `<div class="og-chips">${known.slice(0, 12).map(t => `<button type="button" class="chip" data-og="${esc(t)}">${esc(t)}</button>`).join('')}</div>` : ''}
+      <label class="switch"><input type="checkbox" id="og-ad" ${c.origin === 'anuncio' || !c.origin ? 'checked' : ''}><span>Veio de anúncio (conta no painel como lead de anúncio)</span></label>
+      <div class="modal-actions"><button class="btn" data-close>Cancelar</button><button class="btn primary" id="og-ok">Salvar</button></div>`,
+    (bg, close) => {
+      bg.querySelectorAll('[data-og]').forEach(b => b.onclick = () => { bg.querySelector('#og-title').value = b.dataset.og; });
+      setTimeout(() => bg.querySelector('#og-title').focus(), 50);
+      bg.querySelector('#og-ok').onclick = async () => {
+        close(); await patchChat({ ad_title: bg.querySelector('#og-title').value.trim(), from_ad: bg.querySelector('#og-ad').checked });
+        toast('Origem atualizada');
+      };
+    });
+  }
+  // entregar para um corretor como se o lead tivesse acabado de chegar
+  function asNewModal(c) {
+    const brokers = S.users.filter(u => u.active && !u.deleted).sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+    modal(`<h3>Distribuir como lead novo</h3>
+      <p style="margin:0;color:var(--muted)">${esc(chatName(c))} vai para o corretor como um lead que acabou de chegar: ele recebe o aviso de lead novo (no celular e no WhatsApp de avisos), o lead volta para a etapa inicial e vale o prazo de resposta da fila.</p>
+      <div class="field"><label for="an-to">Para quem</label>
+        <select class="input" id="an-to"><option value="fila">Próximo da fila (rodízio)</option>${brokers.map(u => `<option value="${u.id}" ${u.id === c.assigned_to ? 'disabled' : ''}>${esc(u.name)}${u.id === c.assigned_to ? ' (já está com ele)' : ''}</option>`).join('')}</select></div>
+      <div class="modal-actions"><button class="btn" data-close>Cancelar</button><button class="btn primary" id="an-ok">${I.send}Distribuir</button></div>`,
+    (bg, close) => bg.querySelector('#an-ok').onclick = async () => {
+      const v = bg.querySelector('#an-to').value;
+      close(); await patchChat({ as_new: v === 'fila' ? 'fila' : Number(v) });
+      const cc = S.chats.get(c.id); const who = cc && cc.assigned_to ? userById(cc.assigned_to) : null;
+      toast(who ? `Lead entregue como novo para ${who.name}` : 'Lead distribuído');
     });
   }
   function confirmOut(c, stage) {
@@ -1755,7 +1792,8 @@
       <div style="display:grid;gap:12px">
         <div><span class="status-pill ${st}"><span class="d"></span>${esc(label)}</span></div>
         ${st === 'open' ? `<p style="margin:0;color:var(--muted)">Tudo certo. As mensagens novas aparecem em Conversas na hora.</p>
-          <div><button class="btn danger" id="wa-logout">Desconectar número</button></div>` : `
+          <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn" id="wa-sync">Buscar mensagens que faltaram</button><button class="btn danger" id="wa-logout">Desconectar número</button></div>
+          <p style="margin:0;color:var(--muted);font-size:12.5px">O Quero Leads já confere sozinho a cada 2 minutos. Use o botão se notar alguma mensagem que está no celular e não apareceu aqui.</p>` : `
           <ol class="steps"><li>No celular, abra o WhatsApp Business do número de trabalho.</li><li>Toque em Configurações e depois em Dispositivos conectados.</li><li>Toque em Conectar dispositivo e aponte para o QR Code.</li></ol>
           ${w.pairingCode ? `<div><span class="label">Ou digite este código no celular</span><div class="pairing">${esc(w.pairingCode)}</div></div>` : ''}
           <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn primary" id="wa-connect">${w.qr ? 'Gerar novo QR Code' : 'Gerar QR Code'}</button><button class="btn" id="wa-code">${I.phone}Conectar com código</button></div>`}
@@ -1768,6 +1806,12 @@
         let n = bg.querySelector('#pc-num').value.replace(/\D/g, ''); if (n.length <= 11) n = '55' + n;
         try { S.waFull = await A.post('/api/wa/connect', { number: n }); close(); renderWaBox(); } catch (e) { toast(e.message, true); }
       });
+    const sy = $('#wa-sync'); if (sy) sy.onclick = async () => {
+      sy.disabled = true; sy.textContent = 'Buscando…';
+      try { const r = await A.post('/api/wa/sync'); toast(r.added ? `${r.added} mensagem(ns) recuperada(s)` : 'Tudo em dia: nenhuma mensagem faltando'); }
+      catch (e) { toast(e.message, true); }
+      sy.disabled = false; sy.textContent = 'Buscar mensagens que faltaram';
+    };
     const lo = $('#wa-logout'); if (lo) lo.onclick = () => modal(`<h3>Desconectar o número?</h3><p style="margin:0;color:var(--muted)">A equipe para de receber mensagens aqui até você conectar de novo. O histórico já salvo continua na plataforma.</p>
       <div class="modal-actions"><button class="btn" data-close>Cancelar</button><button class="btn primary" id="lo-ok" style="background:var(--danger);border-color:var(--danger);color:#fff">Desconectar</button></div>`,
       (bg, close) => bg.querySelector('#lo-ok').onclick = async () => { try { S.waFull = await A.post('/api/wa/logout'); close(); renderWaBox(); renderWaWarn(); } catch (e) { toast(e.message, true); } });
@@ -2123,6 +2167,11 @@
             const t = users.find(x => x.id === body.assigned_to);
             sys.push(t ? (t.id === me.id ? `${me.name} assumiu o atendimento` : `${me.name} transferiu para ${t.name}`) : `${me.name} devolveu para a fila`);
             c.assigned_to = body.assigned_to;
+          }
+          if (body.ad_title !== undefined) { c.ad_title = body.ad_title || null; c.origin = body.from_ad ? 'anuncio' : 'whatsapp'; sys.push(body.ad_title ? `${me.name} definiu a origem: ${body.ad_title}${body.from_ad ? ' (anúncio)' : ''}` : `${me.name} limpou a origem do lead`); }
+          if (body.as_new !== undefined) {
+            const t = body.as_new === 'fila' ? users.find(x => x.id === queue.order.filter(i => !queue.paused.has(i))[0]) : users.find(x => x.id === body.as_new);
+            if (t) { c.assigned_to = t.id; c.stage = 'novo'; c.first_reply_at = null; c.unread = Math.max(1, c.unread || 0); c.stage_changed_at = Date.now(); sys.push(`${me.name} distribuiu como lead novo para ${t.name}`); }
           }
           sys.forEach(s => addMsg(id, { chat_id: id, from_me: true, kind: 'system', body: s, ts: Date.now() }));
           return { chat: chatOut(c) };

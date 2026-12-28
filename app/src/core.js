@@ -476,7 +476,8 @@ function storeMessage({ chat, id, fromMe, kind, body, mime, fileName, ts, status
   }
   if (!fromMe) db.prepare('UPDATE chats SET unread = unread + 1 WHERE id = ?').run(chat.id);
   if (fromMe && !cur.first_reply_at) {
-    const hasInbound = db.prepare('SELECT 1 FROM messages WHERE chat_id = ? AND from_me = 0 LIMIT 1').get(chat.id);
+    const hasInbound = db.prepare('SELECT 1 FROM messages WHERE chat_id = ? AND from_me = 0 LIMIT 1').get(chat.id)
+      || (authorId && cur.assigned_at && ts >= cur.assigned_at); // lead entregue pelo administrador
     if (hasInbound) db.prepare('UPDATE chats SET first_reply_at = ? WHERE id = ?').run(ts, chat.id);
     // primeira resposta: o lead entra no funil
     if (cur.stage === 'novo' && hasInbound) db.prepare("UPDATE chats SET stage = 'tratativa', stage_changed_at = ? WHERE id = ?").run(ts, chat.id);
@@ -509,7 +510,7 @@ function ignorable(jid) {
   return false;
 }
 
-function handleUpsert(data) {
+function handleUpsert(data, opts = {}) {
   const key = data.key || {};
   const r = resolveJid(key, data);
   if (!r || ignorable(r.jid) || !key.id) return;
@@ -571,8 +572,46 @@ function handleUpsert(data) {
   pushMessage(fresh, msg);
   for (const s of sys) pushMessage(fresh, s);
   if (!fromMe && !created) refreshAvatar(fresh);
-  if (!fromMe) notifyChat(fresh, created ? 'new' : 'msg', preview(content.kind, content.body, content.fileName));
+  // mensagem recuperada pela sincronização: só avisa se for recente
+  if (!fromMe && (!opts.sync || Date.now() - ts < 15 * 60e3)) notifyChat(fresh, created ? 'new' : 'msg', preview(content.kind, content.body, content.fileName));
+  return true;
 }
+
+// ===== sincronização de segurança =====
+// Se algum aviso da ponte se perder (servidor reiniciando, instabilidade, arquivo grande demais),
+// a mensagem fica guardada na ponte. A cada 2 minutos o Quero Leads confere as mais recentes
+// e traz as que estiverem faltando.
+let syncing = false;
+async function syncRecent({ maxPages = 3, hours = 24 } = {}) {
+  if (syncing || waState.state !== 'open') return { added: 0, skipped: true };
+  syncing = true;
+  let added = 0, seen = 0;
+  try {
+    // não traz conversas de antes do Quero Leads existir
+    const first = db.prepare('SELECT MIN(ts) t FROM messages').get().t || Date.now();
+    const floor = Math.max(Date.now() - hours * 36e5, first - 60e3);
+    for (let page = 1; page <= maxPages; page++) {
+      const { records, pages } = await evo.findMessages(page, 50);
+      if (!records.length) break;
+      const fresh = records.filter(d => d?.key?.id && toMs(d.messageTimestamp) >= floor).sort((a, b) => toMs(a.messageTimestamp) - toMs(b.messageTimestamp));
+      let missing = 0;
+      for (const d of fresh) {
+        seen++;
+        if (q.msgById.get(d.key.id)) continue;
+        missing++;
+        try { if (handleUpsert({ ...d, status: typeof d.status === 'string' ? d.status : undefined }, { sync: true }) && q.msgById.get(d.key.id)) added++; }
+        catch (e) { console.warn('[sincronização]', e.message); }
+      }
+      // página inteira já conhecida ou mais antiga que o limite: para aqui
+      if (!missing || fresh.length < records.length || page >= pages) break;
+    }
+    if (added) console.log(`[sincronização] ${added} mensagem(ns) recuperada(s)`);
+  } catch (e) { console.warn('[sincronização] falhou:', e.message); }
+  finally { syncing = false; }
+  return { added, seen };
+}
+setTimeout(() => syncRecent().catch(() => {}), 20e3);
+setInterval(() => syncRecent().catch(() => {}), 2 * 60e3);
 
 const STATUS_RANK = { ERROR: 0, PENDING: 1, SERVER_ACK: 2, DELIVERY_ACK: 3, READ: 4, PLAYED: 5 };
 function handleUpdate(data) {
@@ -872,6 +911,16 @@ function updateChat(user, chat, patch) {
     sets.push('tags = ?'); vals.push(JSON.stringify([...new Set(tags)]));
   }
   if (patch.notes !== undefined) { sets.push('notes = ?'); vals.push(String(patch.notes).slice(0, 5000)); }
+  // administrador define de qual empreendimento/anúncio veio o lead
+  if (patch.ad_title !== undefined) {
+    if (user.role !== 'admin') throw Object.assign(new Error('Só administradores editam a origem'), { status: 403 });
+    const t = String(patch.ad_title || '').trim().slice(0, 120);
+    const fromAd = patch.from_ad === undefined ? (chat.origin === 'anuncio' || !!t) : !!patch.from_ad;
+    if (t !== (chat.ad_title || '') || (fromAd ? 'anuncio' : 'whatsapp') !== chat.origin) {
+      sets.push('ad_title = ?', 'origin = ?'); vals.push(t || null, fromAd ? 'anuncio' : 'whatsapp');
+      sys.push(t ? `${user.name} definiu a origem: ${t}${fromAd ? ' (anúncio)' : ''}` : `${user.name} limpou a origem do lead`);
+    }
+  }
   if (patch.name !== undefined) { sets.push('name = ?'); vals.push(String(patch.name).trim().slice(0, 120) || null); }
   if (patch.assigned_to !== undefined && patch.assigned_to !== chat.assigned_to) {
     const to = patch.assigned_to == null ? null : Number(patch.assigned_to);
@@ -888,15 +937,29 @@ function updateChat(user, chat, patch) {
       : `${user.name} devolveu para a fila`);
   }
   if (patch.unread === 0) { sets.push('unread = 0'); }
+  // entregar como lead novo: vale como se tivesse acabado de chegar (aviso, prazo de resposta e repasse)
+  let asNew = null;
+  if (patch.as_new !== undefined) {
+    if (user.role !== 'admin') throw Object.assign(new Error('Só administradores distribuem como lead novo'), { status: 403 });
+    const pick = patch.as_new === 'fila' ? nextBroker() : null;
+    const target = q.userById.get(pick ? pick.id : Number(patch.as_new));
+    if (!target || target.deleted || !target.active) throw Object.assign(new Error(patch.as_new === 'fila' ? 'Nenhum corretor ativo na fila agora' : 'Corretor não encontrado'), { status: 400 });
+    asNew = target;
+    sets.push('assigned_to = ?', 'assigned_at = ?', 'auto_assigned = 1', 'auto_tries = ?', 'first_reply_at = NULL', 'held = 0',
+      "stage = 'novo'", 'stage_changed_at = ?', 'prev_stage = NULL', 'unread = MAX(unread, 1)');
+    vals.push(target.id, Date.now(), JSON.stringify([target.id]), Date.now());
+    sys.push(`${user.name} distribuiu como lead novo para ${target.name}${patch.as_new === 'fila' ? ' (próximo da fila)' : ''}`);
+  }
   if (!sets.length) return chat;
   db.prepare(`UPDATE chats SET ${sets.join(', ')} WHERE id = ?`).run(...vals, chat.id);
   const fresh = getChat(chat.id);
   const sysMsgs = sys.map(t => addSystemMessage(chat.id, t, user.id));
   pushChat(fresh, prevAssigned !== fresh.assigned_to ? prevAssigned : undefined);
   sysMsgs.forEach(s => pushMessage(fresh, s));
-  if (fresh.assigned_to && fresh.assigned_to !== prevAssigned && fresh.assigned_to !== user.id) notifyChat(fresh, 'assigned');
+  if (asNew) { if (asNew.id !== user.id) notifyChat(fresh, 'assigned'); }
+  else if (fresh.assigned_to && fresh.assigned_to !== prevAssigned && fresh.assigned_to !== user.id) notifyChat(fresh, 'assigned');
   // saiu de um corretor para outro (ou voltou para a fila): avisa os administradores
-  if (prevAssigned && fresh.assigned_to !== prevAssigned) notifyTransfer(fresh, prevAssigned, user.id, fresh.assigned_to === user.id ? `${user.name} assumiu` : `por ${user.name}`);
+  if (!asNew && prevAssigned && fresh.assigned_to !== prevAssigned) notifyTransfer(fresh, prevAssigned, user.id, fresh.assigned_to === user.id ? `${user.name} assumiu` : `por ${user.name}`);
   return fresh;
 }
 
@@ -932,6 +995,6 @@ module.exports = {
   deleteUser,
   addClient, removeClient, canSee, present, presentMsg, pushChat, pushAll, setWaState, getWaState,
   sendVoice, mediaFile, sendFile, editMessage, deleteMessage, takeTemp, MEDIA_DIR,
-  getChat, getChatByRef, handleWebhook, releaseHeld, holdActive, setNextBroker, myQueue, broadcastQueuePos, markUnread, refreshAvatar, avatarFile, queueState, reassignOverdue, sendText, sendMedia, addNote, updateChat, findOrCreateChat,
+  getChat, getChatByRef, handleWebhook, syncRecent, releaseHeld, holdActive, setNextBroker, myQueue, broadcastQueuePos, markUnread, refreshAvatar, avatarFile, queueState, reassignOverdue, sendText, sendMedia, addNote, updateChat, findOrCreateChat,
   extractContent, resolveJid, toMs,
 };
