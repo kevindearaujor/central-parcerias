@@ -1287,13 +1287,20 @@
         <input class="input" id="og-title" list="og-list" maxlength="120" placeholder="Ex.: Lyne Santo Amaro" value="${esc(c.ad_title && c.ad_title !== 'Anúncio' ? c.ad_title : '')}">
         <datalist id="og-list">${known.map(t => `<option value="${esc(t)}">`).join('')}</datalist></div>
       ${known.length ? `<div class="og-chips">${known.slice(0, 12).map(t => `<button type="button" class="chip" data-og="${esc(t)}">${esc(t)}</button>`).join('')}</div>` : ''}
+      <div class="field"><label for="og-url">Link do anúncio (opcional)</label>
+        <input class="input" id="og-url" inputmode="url" maxlength="1000" placeholder="Cole aqui o link do anúncio ou da página" value="${esc(c.ad_url || '')}">
+</div>
       <label class="switch"><input type="checkbox" id="og-ad" ${c.origin === 'anuncio' || !c.origin ? 'checked' : ''}><span>Veio de anúncio (conta no painel como lead de anúncio)</span></label>
       <div class="modal-actions"><button class="btn" data-close>Cancelar</button><button class="btn primary" id="og-ok">Salvar</button></div>`,
     (bg, close) => {
-      bg.querySelectorAll('[data-og]').forEach(b => b.onclick = () => { bg.querySelector('#og-title').value = b.dataset.og; });
+      // ao escolher um empreendimento já usado, sugere o link que ele já tem
+      const urlOf = (t) => [...S.chats.values()].filter(x => x.ad_title === t && x.ad_url).sort((a, b) => (b.created_at || 0) - (a.created_at || 0))[0]?.ad_url || '';
+      const fillUrl = (t) => { const f = bg.querySelector('#og-url'); if (!f.value.trim()) f.value = urlOf(t); };
+      bg.querySelectorAll('[data-og]').forEach(b => b.onclick = () => { bg.querySelector('#og-title').value = b.dataset.og; fillUrl(b.dataset.og); });
+      bg.querySelector('#og-title').onchange = e => fillUrl(e.target.value.trim());
       setTimeout(() => bg.querySelector('#og-title').focus(), 50);
       bg.querySelector('#og-ok').onclick = async () => {
-        close(); await patchChat({ ad_title: bg.querySelector('#og-title').value.trim(), from_ad: bg.querySelector('#og-ad').checked });
+        close(); await patchChat({ ad_title: bg.querySelector('#og-title').value.trim(), ad_url: bg.querySelector('#og-url').value.trim(), from_ad: bg.querySelector('#og-ad').checked });
         toast('Origem atualizada');
       };
     });
@@ -2168,6 +2175,7 @@
             sys.push(t ? (t.id === me.id ? `${me.name} assumiu o atendimento` : `${me.name} transferiu para ${t.name}`) : `${me.name} devolveu para a fila`);
             c.assigned_to = body.assigned_to;
           }
+          if (body.ad_url !== undefined) c.ad_url = body.ad_url ? (/^https?:\/\//.test(body.ad_url) ? body.ad_url : 'https://' + body.ad_url) : null;
           if (body.ad_title !== undefined) { c.ad_title = body.ad_title || null; c.origin = body.from_ad ? 'anuncio' : 'whatsapp'; sys.push(body.ad_title ? `${me.name} definiu a origem: ${body.ad_title}${body.from_ad ? ' (anúncio)' : ''}` : `${me.name} limpou a origem do lead`); }
           if (body.as_new !== undefined) {
             const t = body.as_new === 'fila' ? users.find(x => x.id === queue.order.filter(i => !queue.paused.has(i))[0]) : users.find(x => x.id === body.as_new);

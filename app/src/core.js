@@ -921,6 +921,13 @@ function updateChat(user, chat, patch) {
       sys.push(t ? `${user.name} definiu a origem: ${t}${fromAd ? ' (anúncio)' : ''}` : `${user.name} limpou a origem do lead`);
     }
   }
+  if (patch.ad_url !== undefined) {
+    if (user.role !== 'admin') throw Object.assign(new Error('Só administradores editam a origem'), { status: 403 });
+    let u = String(patch.ad_url || '').trim().slice(0, 1000);
+    if (u && !/^https?:\/\//i.test(u)) u = 'https://' + u;
+    if (u && !/^https?:\/\/[^\s/]+\.[^\s]+$/i.test(u)) throw Object.assign(new Error('Link do anúncio inválido'), { status: 400 });
+    if (u !== (chat.ad_url || '')) { sets.push('ad_url = ?'); vals.push(u || null); if (patch.ad_title === undefined) sys.push(u ? `${user.name} adicionou o link do anúncio` : `${user.name} removeu o link do anúncio`); }
+  }
   if (patch.name !== undefined) { sets.push('name = ?'); vals.push(String(patch.name).trim().slice(0, 120) || null); }
   if (patch.assigned_to !== undefined && patch.assigned_to !== chat.assigned_to) {
     const to = patch.assigned_to == null ? null : Number(patch.assigned_to);
