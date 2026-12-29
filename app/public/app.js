@@ -15,6 +15,7 @@
     search: P('<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/>'),
     send: P('<path d="M22 2L11 13M22 2l-7 20-4-9-9-4z"/>'),
     play: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l11-6.5z"/></svg>',
+    download: P('<path d="M12 4v11"/><path d="M7 11l5 5 5-5"/><path d="M5 20h14"/>'),
     image: P('<rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.8"/><path d="M21 15l-5-5L5 21"/>'),
     clip: P('<path d="M21.4 11.1l-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/>'),
     back: P('<path d="M15 18l-6-6 6-6"/>'),
@@ -101,11 +102,28 @@
     t = t.replace(/(^|\s)~([^~\n]+)~(?=\s|$|[.,!?])/g, '$1<s>$2</s>');
     return t;
   }
-  function avatarHtml(c, cls = '') {
+  function avatarHtml(c, cls = '', zoom = false) {
     const name = chatName(c);
-    if (c.avatar) return `<div class="avatar ${cls}"><img src="${esc(c.avatar)}" alt="" loading="lazy" onerror="this.remove()"></div>`;
+    if (c.avatar) return `<div class="avatar ${cls} ${zoom ? 'zoomable' : ''}" ${zoom ? `data-photo="${esc(c.avatar)}" data-title="${esc(name)}" role="button" tabindex="0" title="Ver foto"` : ''}><img src="${esc(c.avatar)}" alt="" loading="lazy" onerror="this.remove()"></div>`;
     return `<div class="avatar ${cls}" style="background:${colorFor(c.id)}">${esc(initials(name))}</div>`;
   }
+  // ---------- ver foto em tela cheia (foto do lead e fotos da conversa) ----------
+  function openPhoto(src, title, dl) {
+    document.querySelector('.photo-view')?.remove();
+    const v = document.createElement('div'); v.className = 'photo-view'; v.setAttribute('role', 'dialog'); v.setAttribute('aria-label', 'Foto');
+    v.innerHTML = `<div class="pv-bar"><span>${esc(title || '')}</span>${dl ? `<a class="icon-btn" href="${esc(src)}" download="${esc(dl)}" aria-label="Baixar" title="Baixar">${I.download || '⬇'}</a>` : ''}<button class="icon-btn" aria-label="Fechar">${I.x}</button></div><img src="${esc(src)}" alt="">`;
+    const close = () => { v.remove(); document.removeEventListener('keydown', onKey); };
+    const onKey = (e) => { if (e.key === 'Escape') close(); };
+    v.onclick = (e) => { if (!e.target.closest('a')) close(); };
+    document.addEventListener('keydown', onKey);
+    document.body.appendChild(v);
+  }
+  document.addEventListener('click', (e) => {
+    const t = e.target.closest('[data-photo]'); if (!t) return;
+    if (t.closest('#messages.selecting')) return; // escolhendo mensagens para encaminhar
+    e.preventDefault(); e.stopPropagation(); openPhoto(t.dataset.photo, t.dataset.title, t.dataset.dl);
+  });
+  document.addEventListener('keydown', (e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target.matches?.('.avatar[data-photo]')) { e.preventDefault(); e.target.click(); } });
   let toastTimer;
   function toast(msg, err = false) {
     let t = $('.toast'); if (!t) { t = document.createElement('div'); document.body.appendChild(t); }
@@ -735,7 +753,7 @@
     const canAssign = isAdmin() || c.assigned_to == null || c.assigned_to === S.me.id;
     el.innerHTML = `
       <button class="icon-btn back-btn" id="back-btn" aria-label="Voltar">${I.back}</button>
-      ${avatarHtml(c)}
+      ${avatarHtml(c, '', true)}
       <div class="who"><strong>${esc(chatName(c))}</strong><span class="${c.phone ? 'num' : ''}">${esc(phoneLabel(c))}</span></div>
       <div class="actions">
         <select class="input" id="head-stage" aria-label="Etapa do lead">${c.stage === 'novo' ? '<option value="" selected disabled>Sem resposta</option>' : ''}${S.stages.map(s => `<option value="${s.id}" ${c.stage === s.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}<optgroup label="Encerrar">${S.outStages.map(s => `<option value="${s.id}" ${c.stage === s.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</optgroup></select>
@@ -785,7 +803,7 @@
         + (m.status === 'SENDING' ? `<div class="up-bar"><i data-upbar="${esc(m.id)}" style="width:${m._up || 0}%"></i></div>` : '');
     }
     else if (m.deleted) media = '';
-    else if (m.kind === 'image' || m.kind === 'sticker') media = `<a href="${src}" target="_blank" rel="noopener"><img class="media" src="${src}" alt="Imagem" loading="lazy"></a>`;
+    else if (m.kind === 'image' || m.kind === 'sticker') media = `<a href="${src}" target="_blank" rel="noopener" data-photo="${src}" data-title="${esc(m.body || 'Foto')}" data-dl="${esc(m.file_name || 'foto.jpg')}"><img class="media" src="${src}" alt="Imagem" loading="lazy"></a>`;
     else if (m.kind === 'video') media = `<video class="media" src="${src}" controls preload="metadata"></video>`;
     else if (m.kind === 'audio') media = `<audio src="${src}" controls preload="none"></audio>`;
     else if (m.kind === 'document') media = `<a class="doc" href="${src}" target="_blank" rel="noopener">${I.doc}<span>${esc(m.file_name || 'Documento')}</span></a>`;
@@ -1110,20 +1128,35 @@
   // ---------- teclado do celular: a tela encolhe em vez de ser empurrada ----------
   (function keepAppInView() {
     const vv = window.visualViewport; if (!vv) return;
+    const root = document.documentElement.style;
     const typing = () => { const el = document.activeElement; return !!el && (el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && !['checkbox', 'radio', 'file', 'range', 'button', 'submit'].includes(el.type))); };
+    const modalOpen = () => !!document.querySelector('.modal-bg, .photo-view');
+    let last = {}, raf = 0, scrollT = 0;
+    const set = (k, v) => { if (last[k] === v) return; last[k] = v; v == null ? root.removeProperty(k) : root.setProperty(k, v); };
     const fit = () => {
-      // só encolhe a tela enquanto o teclado está aberto; fora disso usa a tela inteira.
-      // (o iPhone às vezes não avisa que o teclado fechou e a tela ficava cortada no meio)
-      const full = window.innerHeight;
-      if (typing() && vv.height < full - 80) document.documentElement.style.setProperty('--app-h', `${Math.round(vv.height)}px`);
-      else document.documentElement.style.removeProperty('--app-h');
-      if (window.scrollY || document.documentElement.scrollTop) window.scrollTo(0, 0);
+      raf = 0;
+      // a área visível de verdade (sem o teclado): janelas e modais acompanham ela
+      set('--vvh', `${Math.round(vv.height)}px`);
+      set('--vvt', `${Math.round(vv.offsetTop)}px`);
+      // a tela só encolhe enquanto o teclado está aberto; fora disso usa a tela inteira
+      set('--app-h', typing() && vv.height < window.innerHeight - 80 ? `${Math.round(vv.height)}px` : null);
       const msgs = document.getElementById('messages');
       if (msgs && document.activeElement && document.activeElement.id === 'compose') msgs.scrollTop = msgs.scrollHeight;
     };
-    const later = () => { fit(); setTimeout(fit, 120); setTimeout(fit, 400); };
-    vv.addEventListener('resize', fit); vv.addEventListener('scroll', () => { if (window.scrollY) window.scrollTo(0, 0); });
-    document.addEventListener('focusin', later); document.addEventListener('focusout', later);
+    const schedule = () => { if (!raf) raf = requestAnimationFrame(fit); };
+    // o iPhone às vezes empurra a página para cima ao abrir o teclado: volta, mas sem brigar com ele
+    // (voltar a cada movimento fazia a tela tremer)
+    const settle = () => { clearTimeout(scrollT); scrollT = setTimeout(() => { if (!modalOpen() && (window.scrollY || document.documentElement.scrollTop)) window.scrollTo(0, 0); }, 180); };
+    const later = () => { schedule(); setTimeout(schedule, 150); setTimeout(() => { schedule(); settle(); }, 450); };
+    vv.addEventListener('resize', () => { schedule(); settle(); });
+    vv.addEventListener('scroll', () => { schedule(); settle(); });
+    document.addEventListener('focusin', (e) => {
+      later();
+      // campo dentro de uma janela (ex.: Origem do lead): rola só a janela até o campo aparecer
+      const m = e.target.closest && e.target.closest('.modal');
+      if (m) setTimeout(() => { try { e.target.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); } catch {} }, 350);
+    });
+    document.addEventListener('focusout', later);
     window.addEventListener('pageshow', later); window.addEventListener('orientationchange', later); window.addEventListener('resize', later);
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') later(); });
     fit();
@@ -1252,7 +1285,7 @@
     el.innerHTML = `
       <div class="detail-top">
         <button class="icon-btn" id="close-detail" aria-label="Fechar ficha" style="justify-self:end;margin:-10px -6px 0 0">${I.x}</button>
-        ${avatarHtml(c, 'lg')}
+        ${avatarHtml(c, 'lg', true)}
         <h2>${esc(chatName(c))} <button class="icon-btn" id="rename" aria-label="Editar nome" title="Editar nome" style="width:28px;height:28px;vertical-align:middle">${I.edit}</button></h2>
         <div class="phone ${c.phone ? 'num' : ''}">${esc(phoneLabel(c))}</div>
         ${c.push_name && c.name ? `<div class="phone">No WhatsApp: ${esc(c.push_name)}</div>` : ''}
