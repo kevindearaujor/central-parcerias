@@ -202,6 +202,19 @@ route('GET', '/api/chats/:id', async (req, res, { user, params, query }) => {
   send(res, 200, { chat: core.present(chat, user), messages: msgs.map(core.presentMsg), hasMore: msgs.length === 150 });
 });
 
+// administrador junta duas conversas do mesmo cliente
+route('POST', '/api/chats/:id/merge', async (req, res, { user, params }) => {
+  adminOnly(user);
+  const a = requireChat(user, params.id);
+  const { into } = await readBody(req);
+  const b = requireChat(user, String(into || ''));
+  if (a.id === b.id) return fail(res, 400, 'Escolha outra conversa');
+  // fica a conversa que tem o número de telefone
+  const [from, to] = (!b.phone && a.phone) ? [b, a] : [a, b];
+  const fresh = core.mergeChats(from.id, to.id, user);
+  if (!fresh) return fail(res, 400, 'Não consegui juntar as conversas');
+  send(res, 200, { chat: core.present(fresh, user) });
+});
 route('POST', '/api/chats/:id/unread', async (req, res, { user, params }) => {
   const chat = requireChat(user, params.id);
   core.markUnread(user, chat);
@@ -319,7 +332,10 @@ route('POST', '/api/chats/:id/note', async (req, res, { user, params }) => {
 route('PATCH', '/api/chats/:id', async (req, res, { user, params }) => {
   const chat = requireChat(user, params.id);
   const patch = await readBody(req);
-  send(res, 200, { chat: core.present(core.updateChat(user, chat, patch), user) });
+  const fresh = core.updateChat(user, chat, patch);
+  // distribuiu como lead novo: diz na tela se o aviso de WhatsApp vai chegar no corretor
+  const aviso = patch.as_new !== undefined && fresh.assigned_to && fresh.assigned_to !== user.id ? await avisos.check(fresh.assigned_to) : undefined;
+  send(res, 200, { chat: core.present(fresh, user), aviso });
 });
 
 // ---- mídia (baixa da Evolution uma vez e guarda) ----

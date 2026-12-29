@@ -63,7 +63,8 @@
     }
     return d ? '+' + d : '';
   }
-  const chatName = (c) => c.name || c.push_name || fmtPhone(c.phone) || 'Contato sem nome';
+  const realName = (n) => { const t = String(n || '').trim(); return t && !/^[+\d\s().-]{6,}$/.test(t) ? t : ''; };
+  const chatName = (c) => c.name || realName(c.push_name) || fmtPhone(c.phone) || (c.ad_title ? `Lead · ${c.ad_title}` : 'Lead sem nome');
   const phoneLabel = (c) => c.phone ? fmtPhone(c.phone) : (c.phone_hidden ? 'Número protegido' : 'Número oculto pelo WhatsApp');
   const sameDay = (a, b) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
   function fmtTime(ts) {
@@ -764,6 +765,7 @@
     const id = S.current;
     try {
       const r = await A.patch(`/api/chats/${encodeURIComponent(id)}`, patch);
+      patchChat.last = r;
       if (!canSeeChat(r.chat)) { onChatRemoved(id); toast('Lead transferido'); return; }
       S.chats.set(id, r.chat); renderChatHead(); renderQueueBar(); renderDetail(); scheduleListRender();
       if (DEMO) { const m = await A.get(`/api/chats/${encodeURIComponent(id)}`); S.messages = m.messages; renderMessages(true); }
@@ -1257,7 +1259,7 @@
       </div>
       ${c.origin === 'anuncio' || isAdmin() ? `<div class="detail-sec"><span class="label">Origem${isAdmin() ? ` <button class="link-btn" id="edit-origin">${I.edit}Editar</button>` : ''}</span>
         <div class="ad-card"><strong>${esc(c.ad_title || (c.origin === 'anuncio' ? 'Anúncio' : 'Sem origem definida'))}</strong>${c.origin === 'anuncio' ? '' : '<small style="color:var(--muted)">Não veio de anúncio</small>'}${c.ad_url ? `<a href="${esc(c.ad_url)}" target="_blank" rel="noopener">Abrir anúncio</a>` : ''}</div></div>` : ''}
-      ${isAdmin() ? `<div class="detail-sec"><button class="btn" id="as-new" style="width:100%;justify-content:center">${I.send}Distribuir como lead novo</button></div>` : ''}
+      ${isAdmin() ? `<div class="detail-sec" style="display:grid;gap:8px"><button class="btn" id="as-new" style="width:100%;justify-content:center">${I.send}Distribuir como lead novo</button><button class="btn" id="merge-chat" style="width:100%;justify-content:center">${I.users || ''}Juntar com outra conversa</button></div>` : ''}
       <div class="detail-sec"><span class="label">Etiquetas</span>
         <div class="tag-pick">${S.tags.map(t => `<button class="${c.tags.includes(t.id) ? 'on' : ''}" data-tag="${t.id}" style="${c.tags.includes(t.id) ? `color:${esc(t.color)}` : ''}"><span class="sw" style="background:${esc(t.color)}"></span><span style="color:var(--fg)">${esc(t.name)}</span></button>`).join('') || '<span class="phone">Crie etiquetas em Configurações.</span>'}</div>
       </div>
@@ -1274,6 +1276,7 @@
     $('#rename').onclick = () => renameModal(c);
     const eo = $('#edit-origin'); if (eo) eo.onclick = () => originModal(c);
     const an = $('#as-new'); if (an) an.onclick = () => asNewModal(c);
+    const mg = $('#merge-chat'); if (mg) mg.onclick = () => mergeModal(c);
     el.querySelectorAll('[data-tag]').forEach(b => b.onclick = () => {
       const id = Number(b.dataset.tag); const set = new Set(c.tags); set.has(id) ? set.delete(id) : set.add(id);
       patchChat({ tags: [...set] });
@@ -1305,6 +1308,32 @@
       };
     });
   }
+  // juntar conversas duplicadas do mesmo cliente
+  function mergeModal(c) {
+    modal(`<h3>Juntar com outra conversa</h3>
+      <p style="margin:0;color:var(--muted)">Use quando o mesmo cliente aparece em duas conversas (por exemplo, uma com o número e outra com um código no lugar do nome). As mensagens das duas ficam numa só, na ordem certa.</p>
+      <input class="input" id="mg-q" placeholder="Buscar pelo nome ou número" autocomplete="off">
+      <div class="fw-list" id="mg-list"></div>
+      <div class="modal-actions"><button class="btn" data-close>Cancelar</button><button class="btn primary" id="mg-ok" disabled>Juntar</button></div>`,
+    (bg, close) => {
+      let pick = null; const listEl = bg.querySelector('#mg-list'), qEl = bg.querySelector('#mg-q'), ok = bg.querySelector('#mg-ok');
+      // sugere primeiro as conversas com a mesma foto ou o mesmo nome
+      const score = (x) => (x.avatar && x.avatar === c.avatar ? 2 : 0) + (chatName(x).split(' ')[0].toLowerCase() === chatName(c).split(' ')[0].toLowerCase() ? 1 : 0);
+      const draw = () => {
+        const t = qEl.value.trim().toLowerCase();
+        const rows = [...S.chats.values()].filter(x => x.id !== c.id && (!t || chatName(x).toLowerCase().includes(t) || String(x.phone || '').includes(t.replace(/\D/g, '') || '§')))
+          .sort((a, b) => score(b) - score(a) || (b.last_at || 0) - (a.last_at || 0)).slice(0, 40);
+        listEl.innerHTML = rows.map(x => `<label class="fw-item ${pick === x.id ? 'on' : ''}"><input type="radio" name="mg" value="${esc(x.id)}" ${pick === x.id ? 'checked' : ''}>${avatarHtml(x)}<span class="fw-name">${esc(chatName(x))}<small>${esc(x.phone ? fmtPhone(x.phone) : 'sem número')} · ${esc(x.last_text || '')}</small></span></label>`).join('') || '<p class="fw-empty">Nenhuma conversa encontrada</p>';
+      };
+      listEl.onchange = e => { pick = e.target.value; ok.disabled = false; draw(); };
+      qEl.oninput = draw; draw();
+      ok.onclick = async () => {
+        ok.disabled = true;
+        try { const r = await A.post(`/api/chats/${encodeURIComponent(c.id)}/merge`, { into: pick }); close(); onChatEvent(r.chat); openChat(r.chat.id); toast('Conversas juntadas'); }
+        catch (e) { toast(e.message, true); ok.disabled = false; }
+      };
+    });
+  }
   // entregar para um corretor como se o lead tivesse acabado de chegar
   function asNewModal(c) {
     const brokers = S.users.filter(u => u.active && !u.deleted).sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
@@ -1315,9 +1344,13 @@
       <div class="modal-actions"><button class="btn" data-close>Cancelar</button><button class="btn primary" id="an-ok">${I.send}Distribuir</button></div>`,
     (bg, close) => bg.querySelector('#an-ok').onclick = async () => {
       const v = bg.querySelector('#an-to').value;
-      close(); await patchChat({ as_new: v === 'fila' ? 'fila' : Number(v) });
-      const cc = S.chats.get(c.id); const who = cc && cc.assigned_to ? userById(cc.assigned_to) : null;
-      toast(who ? `Lead entregue como novo para ${who.name}` : 'Lead distribuído');
+      close(); patchChat.last = null; await patchChat({ as_new: v === 'fila' ? 'fila' : Number(v) });
+      const r = patchChat.last; if (!r) return;
+      const who = r.chat && r.chat.assigned_to ? userById(r.chat.assigned_to) : null;
+      const name = who ? who.name : 'o corretor';
+      if (!r.aviso) toast(`Lead entregue como novo para ${name}`);
+      else if (r.aviso.ok) toast(`Lead entregue para ${name}. Aviso enviado no WhatsApp dele(a).`);
+      else toast(`Lead entregue para ${name}, mas o aviso no WhatsApp não vai chegar: ${r.aviso.why}`, true);
     });
   }
   function confirmOut(c, stage) {

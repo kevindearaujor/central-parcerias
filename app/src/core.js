@@ -11,7 +11,7 @@ const media = require('./media');
 function onlineIds() { const s = new Set(); for (const u of clients.values()) s.add(u.id); return s; }
 
 // ================= avisos no celular =================
-function displayName(c) { return c.name || c.push_name || 'Lead'; }
+function displayName(c) { return c.name || evo.goodName(c.push_name) || (c.ad_title ? `Lead · ${c.ad_title}` : 'Lead'); }
 function queueAudience() {
   return db.prepare("SELECT id FROM users WHERE active = 1 AND (role = 'admin' OR (role = 'corretor' AND queue_on = 1))").all().map(u => u.id);
 }
@@ -302,7 +302,95 @@ function addSystemMessage(chatId, text, authorId = null, ts = Date.now()) {
 }
 
 // Acha a conversa (por número ou por @lid) e cria se for nova
+// Junta duas conversas do mesmo cliente (ex.: uma pelo número e outra pelo código @lid do WhatsApp).
+// As mensagens vão para `intoId`; a outra conversa some.
+function mergeChats(fromId, intoId, byUser) {
+  if (!fromId || !intoId || fromId === intoId) return null;
+  const a = q.chatById.get(fromId), b = q.chatById.get(intoId);
+  if (!a || !b) return null;
+  let tags = []; try { tags = [...new Set([...JSON.parse(b.tags || '[]'), ...JSON.parse(a.tags || '[]')])]; } catch {}
+  const latest = (a.last_at || 0) > (b.last_at || 0) ? a : b;
+  const order = ['novo', 'tratativa', 'agendamento', 'documento', 'aprovado', 'comprou'];
+  const stage = order.indexOf(a.stage) > order.indexOf(b.stage) ? a.stage : b.stage; // fica a etapa mais avançada
+  db.exec('BEGIN');
+  try {
+    db.prepare('UPDATE messages SET chat_id = ? WHERE chat_id = ?').run(intoId, fromId);
+    db.prepare(`UPDATE chats SET lid = COALESCE(lid, ?), phone = COALESCE(phone, ?), name = COALESCE(name, ?), push_name = COALESCE(push_name, ?),
+      avatar = COALESCE(avatar, ?), unread = unread + ?, tags = ?, last_text = ?, last_at = ?, last_from_me = ?,
+      assigned_to = COALESCE(assigned_to, ?), stage = ?, first_reply_at = COALESCE(first_reply_at, ?),
+      ad_title = COALESCE(ad_title, ?), ad_url = COALESCE(ad_url, ?), origin = CASE WHEN origin = 'anuncio' OR ? = 'anuncio' THEN 'anuncio' ELSE origin END,
+      created_at = MIN(created_at, ?), notes = CASE WHEN notes = '' THEN ? ELSE notes END WHERE id = ?`)
+      .run(a.lid || (fromId.endsWith('@lid') ? fromId : null), a.phone, a.name, a.push_name, a.avatar, a.unread || 0, JSON.stringify(tags),
+        latest.last_text, latest.last_at, latest.last_from_me ? 1 : 0, a.assigned_to, stage, a.first_reply_at,
+        a.ad_title, a.ad_url, a.origin, a.created_at || Date.now(), a.notes || '', intoId);
+    db.prepare('DELETE FROM chats WHERE id = ?').run(fromId);
+    db.exec('COMMIT');
+  } catch (e) { db.exec('ROLLBACK'); throw e; }
+  const fresh = getChat(intoId);
+  console.log(`[juntar] ${fromId} → ${intoId}`);
+  pushAll('chat_removed', { id: a.ref });
+  const sm = addSystemMessage(intoId, byUser ? `${byUser.name} juntou esta conversa com outra do mesmo cliente` : 'Conversas duplicadas do mesmo cliente foram juntadas');
+  pushChat(fresh); pushMessage(fresh, sm);
+  return fresh;
+}
+
+// Conversa que ficou só com o código @lid: tenta descobrir o número e juntar com a conversa certa
+const lidTried = new Map();
+async function fixLidChat(lidChatId) {
+  if (!lidChatId?.endsWith('@lid')) return;
+  if (Date.now() - (lidTried.get(lidChatId) || 0) < 10 * 60e3) return;
+  lidTried.set(lidChatId, Date.now());
+  const owner = q.chatByLid.get(lidChatId);
+  if (owner && owner.id !== lidChatId) { mergeChats(lidChatId, owner.id); return; }
+  const alt = await evo.phoneForLid(lidChatId);
+  if (!alt || !q.chatById.get(lidChatId)) return;
+  if (q.chatById.get(alt)) mergeChats(lidChatId, alt);
+  else {
+    // ainda não existe conversa pelo número: só troca a identificação
+    db.prepare('UPDATE chats SET id = ?, phone = ?, lid = COALESCE(lid, ?) WHERE id = ?').run(alt, phoneFromJid(alt), lidChatId, lidChatId);
+    db.prepare('UPDATE messages SET chat_id = ? WHERE chat_id = ?').run(alt, lidChatId);
+    const fresh = getChat(alt);
+    pushAll('chat_removed', { id: fresh.ref }); pushChat(fresh);
+  }
+}
+// Conversa sem nome (ou com o código no lugar do nome): busca o nome que o cliente usa no WhatsApp
+const nameTried = new Map();
+async function fixName(chatId) {
+  const c = q.chatById.get(chatId);
+  if (!c || c.name || evo.goodName(c.push_name)) return;
+  if (Date.now() - (nameTried.get(chatId) || 0) < 30 * 60e3) return;
+  nameTried.set(chatId, Date.now());
+  const n = await evo.nameFor([c.lid, c.id]);
+  const now = q.chatById.get(chatId);
+  if (now && !now.name && !evo.goodName(now.push_name)) {
+    db.prepare('UPDATE chats SET push_name = ? WHERE id = ?').run(n || null, chatId);
+    if (n) console.log(`[nome] ${chatId} → ${n}`);
+    pushChat(getChat(chatId));
+  }
+}
+// ao iniciar e de 10 em 10 minutos: arruma conversas duplicadas e nomes que tenham sobrado
+async function fixAllLidChats() {
+  for (const r of db.prepare("SELECT id FROM chats WHERE id LIKE '%@lid'").all()) {
+    try { await fixLidChat(r.id); } catch (e) { console.warn('[juntar]', e.message); }
+  }
+  for (const r of db.prepare("SELECT id, push_name FROM chats WHERE name IS NULL").all()) {
+    if (evo.goodName(r.push_name)) continue;
+    try { await fixName(r.id); } catch (e) { console.warn('[nome]', e.message); }
+  }
+}
+setTimeout(() => fixAllLidChats().catch(() => {}), 30e3);
+setInterval(() => fixAllLidChats().catch(() => {}), 10 * 60e3);
+
 function findOrCreateChat({ jid, lid, pushName, fromMe, ad, ts }) {
+  pushName = evo.goodName(pushName); // o código do WhatsApp no lugar do nome não vale como nome
+  // mesmo cliente com duas conversas (uma pelo número, outra pelo @lid): junta na hora
+  if (lid && jid !== lid) {
+    const byPhone = q.chatById.get(jid);
+    const byLid = q.chatById.get(lid);
+    if (byPhone && byLid) mergeChats(lid, jid);
+    const other = byPhone ? q.chatByLid.get(lid) : null;
+    if (byPhone && other && other.id !== jid) mergeChats(other.id, jid);
+  }
   let chat = q.chatById.get(jid) || (lid ? q.chatByLid.get(lid) : null) || (lid ? q.chatById.get(lid) : null);
   if (chat) {
     // migração: conversa que começou só com @lid e agora sabemos o número
@@ -325,6 +413,8 @@ function findOrCreateChat({ jid, lid, pushName, fromMe, ad, ts }) {
   const now = ts || Date.now();
   q.insertChat.run(jid, lid || null, phoneFromJid(jid), fromMe ? null : (pushName || null),
     ad ? 'anuncio' : 'whatsapp', ad?.title || null, ad?.body || null, ad?.url || null, ad?.id || null, now, now, newRef());
+  if (jid.endsWith('@lid')) setTimeout(() => fixLidChat(jid).catch(() => {}), 3000);
+  if (fromMe || !pushName) setTimeout(() => fixName(jid).catch(() => {}), 5000);
   return { chat: getChat(jid), created: true };
 }
 
@@ -538,6 +628,16 @@ function handleUpsert(data, opts = {}) {
 
   const ad = !fromMe ? extractAd(data, content) : null;
   const ts = toMs(data.messageTimestamp);
+  // mensagem que já está guardada (eco do que a equipe enviou, atualização): fica na conversa dela
+  const known = q.msgById.get(key.id);
+  if (known) {
+    const kc = q.chatById.get(known.chat_id);
+    if (kc && r.lid && !kc.lid && kc.id !== r.lid) {
+      db.prepare('UPDATE chats SET lid = ? WHERE id = ?').run(r.lid, kc.id);
+      if (q.chatById.get(r.lid)) mergeChats(r.lid, kc.id);
+    }
+    return;
+  }
   const { chat, created } = findOrCreateChat({ jid: r.jid, lid: r.lid, pushName: data.pushName, fromMe, ad, ts });
 
   const status = data.status || (fromMe ? 'SERVER_ACK' : null);
@@ -1002,6 +1102,6 @@ module.exports = {
   deleteUser,
   addClient, removeClient, canSee, present, presentMsg, pushChat, pushAll, setWaState, getWaState,
   sendVoice, mediaFile, sendFile, editMessage, deleteMessage, takeTemp, MEDIA_DIR,
-  getChat, getChatByRef, handleWebhook, syncRecent, releaseHeld, holdActive, setNextBroker, myQueue, broadcastQueuePos, markUnread, refreshAvatar, avatarFile, queueState, reassignOverdue, sendText, sendMedia, addNote, updateChat, findOrCreateChat,
+  getChat, getChatByRef, handleWebhook, syncRecent, mergeChats, releaseHeld, holdActive, setNextBroker, myQueue, broadcastQueuePos, markUnread, refreshAvatar, avatarFile, queueState, reassignOverdue, sendText, sendMedia, addNote, updateChat, findOrCreateChat,
   extractContent, resolveJid, toMs,
 };

@@ -111,6 +111,47 @@ async function findMessages(page = 1, offset = 50) {
   return { records: Array.isArray(m?.records) ? m.records : (Array.isArray(m) ? m : []), pages: Number(m?.pages) || 1 };
 }
 
+// Descobre o número de um contato que só veio com o código interno (@lid),
+// olhando as mensagens dele guardadas na ponte (as que chegam trazem o número junto)
+async function phoneForLid(lid) {
+  try {
+    const r = await call('POST', `/chat/findMessages/${enc(INSTANCE)}`, { where: { key: { remoteJid: lid } }, page: 1, offset: 50 }, 30e3);
+    const m = r?.messages || r; const recs = Array.isArray(m?.records) ? m.records : (Array.isArray(m) ? m : []);
+    for (const d of recs) {
+      const k = d?.key || {};
+      if (k.remoteJid && k.remoteJid !== lid) continue; // a ponte ignorou o filtro: confere um a um
+      const alt = [k.remoteJidAlt, k.senderPn, d.remoteJidAlt].find(x => x && String(x).endsWith('@s.whatsapp.net'));
+      if (alt) return alt;
+    }
+  } catch {}
+  return null;
+}
+
+// Nome de exibição verdadeiro (o WhatsApp às vezes manda só o código no lugar do nome)
+const goodName = (n) => { const t = String(n || '').trim(); return t && !/^[+\d\s().-]{6,}$/.test(t) && !/@(lid|s\.whatsapp\.net)$/.test(t) ? t : null; };
+async function nameFor(jids) {
+  const list = [...new Set(jids.filter(Boolean))];
+  for (const j of list) {
+    try {
+      const r = await call('POST', `/chat/findMessages/${enc(INSTANCE)}`, { where: { key: { remoteJid: j } }, page: 1, offset: 50 }, 30e3);
+      const m = r?.messages || r; const recs = Array.isArray(m?.records) ? m.records : (Array.isArray(m) ? m : []);
+      for (const d of recs) {
+        const k = d?.key || {};
+        if (k.fromMe || (k.remoteJid && k.remoteJid !== j && k.remoteJidAlt !== j)) continue;
+        const n = goodName(d.pushName); if (n) return n;
+      }
+    } catch {}
+  }
+  for (const j of list) {
+    try {
+      const r = await call('POST', `/chat/findContacts/${enc(INSTANCE)}`, { where: { remoteJid: j } }, 20e3);
+      const recs = Array.isArray(r) ? r : (r?.records || []);
+      for (const c of recs) { if ((c.remoteJid || c.id) !== j) continue; const n = goodName(c.pushName || c.name || c.verifiedName); if (n) return n; }
+    } catch {}
+  }
+  return null;
+}
+
 async function getMediaBase64(messageId) {
   return call('POST', `/chat/getBase64FromMediaMessage/${enc(INSTANCE)}`, {
     message: { key: { id: messageId } }, convertToMp4: false,
@@ -203,5 +244,5 @@ module.exports = {
   avisos,
   INSTANCE, WEBHOOK_URL, EvoError,
   connectionState, createInstance, setWebhook, connect, logout,
-  findMessages, sendText, sendMedia, sendVoice, editMessage, deleteForEveryone, getMediaBase64, profilePicture, markRead, ownProfile,
+  findMessages, phoneForLid, nameFor, goodName, sendText, sendMedia, sendVoice, editMessage, deleteForEveryone, getMediaBase64, profilePicture, markRead, ownProfile,
 };

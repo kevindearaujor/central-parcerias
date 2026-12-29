@@ -88,4 +88,15 @@ function notifyTransfer({ chat, to, name, fromName, toName, how }) {
   } catch (e) { console.warn('[avisos]', e.message); }
 }
 
-module.exports = { notifyTransfer, notify, currentState, setState, normPhone, enqueue };
+// Confere se o aviso de WhatsApp vai conseguir chegar para esta pessoa (para mostrar na tela)
+async function check(userId) {
+  if (getSetting('avisos_on') !== '1') return { ok: false, why: 'Os avisos por WhatsApp estão desligados em Configurações' };
+  const u = db.prepare('SELECT name, whats, avisos FROM users WHERE id = ?').get(userId);
+  if (!u) return { ok: false, why: 'Corretor não encontrado' };
+  if (!normPhone(u.whats)) return { ok: false, why: `${u.name} não tem WhatsApp cadastrado (Equipe › Editar)` };
+  if (!u.avisos) return { ok: false, why: `${u.name} está com os avisos desligados (Equipe › Editar)` };
+  if (await currentState(true) !== 'open') return { ok: false, why: 'O número de avisos está desconectado (Configurações › Número de avisos)' };
+  return { ok: true, name: u.name };
+}
+
+module.exports = { check, notifyTransfer, notify, currentState, setState, normPhone, enqueue };
