@@ -153,7 +153,7 @@ route('GET', '/api/bootstrap', async (req, res, { user }) => {
   send(res, 200, {
     me: publicUser(user),
     // o WhatsApp de cada corretor só aparece para os administradores
-    users: db.prepare('SELECT * FROM users ORDER BY name').all().map(publicUser).map(u => (user.role === 'admin' || u.id === user.id) ? u : { ...u, whats: '' }),
+    users: db.prepare('SELECT * FROM users ORDER BY name COLLATE NOCASE').all().map(publicUser).map(u => (user.role === 'admin' || u.id === user.id) ? u : { ...u, whats: '' }),
     tags: db.prepare('SELECT * FROM tags ORDER BY id').all(),
     quickReplies: db.prepare('SELECT * FROM quick_replies ORDER BY shortcut').all().map(presentQr),
     stages: STAGES,
@@ -455,7 +455,7 @@ route('GET', '/api/dashboard', async (req, res, { user, query }) => {
 });
 
 // ---- usuários (admin) ----
-route('GET', '/api/users', async (req, res, { user }) => { adminOnly(user); send(res, 200, { users: db.prepare('SELECT * FROM users ORDER BY name').all().map(publicUser) }); });
+route('GET', '/api/users', async (req, res, { user }) => { adminOnly(user); send(res, 200, { users: db.prepare('SELECT * FROM users ORDER BY name COLLATE NOCASE').all().map(publicUser) }); });
 route('POST', '/api/users', async (req, res, { user }) => {
   adminOnly(user);
   const { name, username, email, password, role, whats } = await readBody(req);

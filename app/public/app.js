@@ -426,7 +426,9 @@
   }
   async function reloadBootstrap() {
     const b = await A.get('/api/bootstrap');
-    Object.assign(S, { me: b.me, users: b.users, tags: b.tags, quickReplies: b.quickReplies, stages: b.stages, outStages: b.outStages || [], settings: b.settings });
+    // ordem alfabética de verdade (Ângelo junto com os nomes em A, sem diferenciar maiúsculas)
+    const byName = (x, y) => String(x.name || '').localeCompare(String(y.name || ''), 'pt-BR', { sensitivity: 'base' });
+    Object.assign(S, { me: b.me, users: [...b.users].sort(byName), tags: b.tags, quickReplies: b.quickReplies, stages: b.stages, outStages: b.outStages || [], settings: b.settings });
     S.wa.state = b.wa.state;
     S.myQueue = b.myQueue || null; renderMyQueue();
     const fb = $('.rail-btn[data-view=fila]'); if (fb) fb.hidden = !isAdmin();
